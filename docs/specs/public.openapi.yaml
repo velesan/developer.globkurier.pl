@@ -4311,7 +4311,9 @@ paths:
         \ without it the order is refused with `400` at `customs[receiver][eori]`, by the same rule as `POST /v1/order`\
         \ (carriers configured for it, currently Spring; no declaration = not checked; unknown currency or no exchange\
         \ rate = skipped).\n\nModes (query parameters):\n\
-        - `onlyPricing=true` - no order is created; the response is the price of the matched offer (`200`).\n- `createFully=true`\
+        - `onlyPricing=true` - no order is created; the response is the price of the matched offer (`200`). A `customs`\
+        \ declaration sent along is checked against the carrier's customs declaration form for the route, the form the\
+        \ order is validated with - a declaration the form rejects is answered with `400` instead of a price.\n- `createFully=true`\
         \ - the order is also registered at the carrier synchronously (requires payment PREPAID, BANK_TRANSFER_DEFERRED, NKO\
         \ or COLLECTIVE_PREPAID);\n  the response then includes the tracking number and the label (`201`), or the order data\
         \ with `error` when the carrier call failed (`206`).\n- otherwise the order is saved and registered at the carrier\
@@ -7519,7 +7521,13 @@ paths:
 
         carrier-specific type name; a role is present only when its type applies to this shipment, so check it per order.
 
-        For contents that need no customs clearance all lists are empty.
+        For contents that need no customs clearance all lists are empty. `typeList` is empty as well for a carrier whose
+
+        integration takes no electronic documents (one without a transport document manifest, for example Spring), even when a document is already stored in
+
+        `documentList` (for example the invoice the carrier returned with the shipment): there is nothing to send, so the
+
+        documents go on paper.
 
         '
       parameters:
@@ -7593,6 +7601,15 @@ paths:
 
         ordered-courier addon, or is already in transit; `200` then confirms the documents only.
 
+        When there are documents to send for a carrier whose integration takes no electronic documents (one without a
+
+        transport document manifest, for example Spring), `400` carries only `fields.hash` asking to print the documents
+
+        and attach them to the shipment, then delete the uploaded ones; nothing is sent to the carrier and no pickup is
+        ordered until the uploaded documents are deleted (a sync with nothing to send orders the courier as usual).
+
+        An order without documents to send is handled as above.
+
         '
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
@@ -7619,7 +7636,8 @@ paths:
           description: Validation error, order status does not allow sending, carrier cut-off reached, a document not handed
             over to the carrier, i.e. refused, left without a result by the carrier or unreadable on our side
             (`fields.hash` + `documents`, plus `pickup` when the order already has a pickup ordered), no confirmation from the carrier gateway (`fields.hash` + `carrierErrors`) or the
-            documents delivered but the pickup refused (`fields.hash` + `documents` + `pickupErrors`) or a required document
+            documents delivered but the pickup refused (`fields.hash` + `documents` + `pickupErrors`) or documents to send for a
+            carrier whose integration takes no electronic documents (`fields.hash` only, the documents are to be printed and attached, no pickup is ordered) or a required document
             still missing (`fields.hash` + `documents`).
           content:
             application/json:
@@ -8304,7 +8322,9 @@ paths:
       description: 'Returns carrier points (parcel lockers, PUDO) for a product or a carrier. Either `productId` or `carrierName`
         is required;
 
-        with `carrierName`, `serviceCode` may narrow the service. Points come live from the carrier integration (Globbox
+        with `carrierName`, `serviceCode` picks the carrier that owns a product with that service code (a carrier name can be
+        shared by several carriers, e.g. `carrierName=Globkurier Crossborder&serviceCode=PACKETA_POINT` lists the PACKETA
+        points); without a matching code the first carrier of that name is used. Points come live from the carrier integration (Globbox
 
         returns the user''s own profile as the only point); a product without point support returns an empty list.
 
@@ -8344,7 +8364,8 @@ paths:
         example: DHL
       - name: serviceCode
         in: query
-        description: Carrier service code, only together with `carrierName`.
+        description: Carrier service code, only together with `carrierName`. When several carriers share that name, it picks
+          the one that owns a product with this service code (the first code only).
         schema:
           type: string
       - name: id
@@ -8485,7 +8506,8 @@ paths:
         example: DHL
       - name: serviceCode
         in: query
-        description: Carrier service code, only together with `carrierName`.
+        description: Carrier service code, only together with `carrierName`. When several carriers share that name, it picks
+          the one that owns a product with this service code (the first code only).
         schema:
           type: string
       - name: id
@@ -8608,6 +8630,9 @@ paths:
 
         name. The report body is passed through from the integration service as-is. Triggers one integration call per carrier.
 
+
+        Requires a signed-in account with the integrator role (`ROLE_INTEGRATOR`), granted by GlobKurier on request.
+
         '
       x-unverified: true
       parameters:
@@ -8620,8 +8645,11 @@ paths:
               schema:
                 type: object
                 additionalProperties: {}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The account does not have the integrator role (`ROLE_INTEGRATOR`); empty body.
       security:
-      - {}
       - tokenAuth: []
   /v1/product/addons:
     get:
@@ -17538,6 +17566,14 @@ components:
           nullable: true
           description: Errors occurred while creating the order at the carrier. True while the order still waits for a
             shipment and its latest order event (the one with the highest id) is an error.
+        correctionAvailable:
+          type: boolean
+          description: True when the signed-in user can correct the order's data now, the same verdict as `state` =
+            `fixable` of GET /v1/user/order/{orderNumber}/correction. False otherwise - no carrier error
+            (`hasCarrierError`), an error only the support can fix (unknown, technical or already dispatched, post code
+            or city, pickup date passed), used attempts, a correction already waiting for the carrier, an order the user
+            may see but cannot correct (a sub account looking at an order of another account user), a visitor who is not
+            signed in, and while the correction is switched off.
         paymentId:
           type: integer
           nullable: true
@@ -18653,6 +18689,14 @@ components:
           type: boolean
         hasCarrierError:
           type: boolean
+        correctionAvailable:
+          type: boolean
+          description: True when the signed-in user can correct the order's data now, the same verdict as `state` =
+            `fixable` of GET /v1/user/order/{orderNumber}/correction. False otherwise - no carrier error
+            (`hasCarrierError`), an error only the support can fix (unknown, technical or already dispatched, post code
+            or city, pickup date passed), used attempts, a correction already waiting for the carrier, an order the user
+            may see but cannot correct (a sub account looking at an order of another account user) and while the
+            correction is switched off.
         containsDangerousGoods:
           type: boolean
           description: Whether the sender declared dangerous goods (ADR) in the order form. True only together with the ADR addon; false for orders placed before the declaration existed.
