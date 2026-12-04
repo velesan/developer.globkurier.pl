@@ -3542,7 +3542,8 @@ paths:
       summary: List Control Tower bell notifications
       description: 'Newest first (by `createdAt`, the moment a notification appears in the bell). Notifications belong
         to the main account, which sees the whole company; a sub-account sees only its own, and keeps its own read state:
-        `shipment` notifications only of the orders it placed (whatever it is allowed to see in the order list), no
+        `shipment` notifications only of the orders it placed and the return shipments created from the return labels
+        of those orders (GLOBKURIER-10399) (whatever it is allowed to see in the order list), no
         `invoice` notifications; `system` messages are for everyone of the account; `complaint` notifications are seen
         only by the person whose
         e-mail is on the complaint (the only one who can open it), the main account included. Shown: up to 90 days old,
@@ -8021,6 +8022,25 @@ paths:
           enum:
           - '0'
           - '1'
+      - name: filters[isReturn]
+        in: query
+        description: 1 - only return orders, the ones created when the end customer used the return label generated
+          with another order (`originalOrderNumber` of the row names that order); 0 - all the others.
+        schema:
+          type: string
+          enum:
+          - '0'
+          - '1'
+      - name: filters[area]
+        in: query
+        description: '`DOMESTIC` - sent from Poland to Poland, `INTERNATIONAL` - every other order. Read from the sender
+          and receiver country of the order, independent of `filters[transportType]`, so the two combine (international
+          without cross-border: `filters[area]=INTERNATIONAL&filters[transportType]=NON_CROSSBORDER`).'
+        schema:
+          type: string
+          enum:
+          - DOMESTIC
+          - INTERNATIONAL
       - name: filters[transportType]
         in: query
         description: Transport type group. `NON_CROSSBORDER` excludes cross-border products.
@@ -8158,6 +8178,121 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/OrderGroupListItem'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/orders/returns/carriers:
+    get:
+      operationId: orderGetReturnShipmentCarriers
+      tags:
+      - Orders
+      summary: Get return labels per carrier brand
+      description: 'Return labels of the account per carrier brand, for the returns view of the customer portal. A return
+        label is generated together with an order (the original order) and is used once the end customer ships with
+        it, which creates a separate return order.
+
+        `maxLabels` counts the labels generated with original orders of the brand; `usedLabels` counts the return orders
+        of the brand, the same orders `GET /v1/orders?filters[isReturn]=1&filters[carrierNames][]=<carrierName>` lists.
+        The two are counted on different orders, so `usedLabels` may exceed `maxLabels` (the return went with another
+        brand, or outside the date range of its original order).
+
+        Scope as in `GET /v1/orders`: the main account; a sub-account without the company-orders agreement counts only
+        its own orders. A brand is listed when either count is at least 1. Sorted by `maxLabels` descending, then
+        `usedLabels` descending, then `carrierName`. A filter other than the two below answers `400`.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/AcceptLanguage'
+      - name: filters[dateFrom]
+        in: query
+        description: Creation date from (inclusive) - of the original order for `maxLabels`, of the return order for
+          `usedLabels`.
+        schema:
+          type: string
+          format: date
+        example: '2026-10-01'
+      - name: filters[dateTo]
+        in: query
+        description: Creation date to (inclusive), compared like `filters[dateFrom]`.
+        schema:
+          type: string
+          format: date
+        example: '2026-10-31'
+      responses:
+        '200':
+          description: Carrier brands with return labels.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  carriers:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ReturnShipmentCarrier'
+              example:
+                carriers:
+                - carrierName: DPD
+                  brandName: DPD Polska
+                  logo: https://example.blob.core.windows.net/carrier-brands/2.png
+                  usedLabels: 1
+                  maxLabels: 3
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/orders/returns/statistics:
+    get:
+      operationId: orderGetReturnShipmentStatistics
+      tags:
+      - Orders
+      summary: Get return statistics
+      description: 'Statistics tiles of the returns view of the customer portal. `returnedToSender` is the `total` of
+        `GET /v1/orders?filters[status]=RETURNED_TO_SENDER`. `labelsUsed` counts the rows of
+        `GET /v1/orders?filters[isReturn]=1` - a return order without a product is in that list''s `total` but neither
+        in its rows nor in `labelsUsed`, see the field. `labelsGenerated` is the sum of `maxLabels` of
+        `GET /v1/orders/returns/carriers`; `labelsGeneratedAndUsed` and `returnShipmentTotalGrossPrices` are defined by
+        their field descriptions.
+
+        Scope as in `GET /v1/orders`: the main account; a sub-account without the company-orders agreement counts only
+        its own orders. Each number takes the date range by the creation date of its own order, described with the
+        field. A filter other than the two below answers `400`.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/AcceptLanguage'
+      - name: filters[dateFrom]
+        in: query
+        description: Creation date from (inclusive) - of the order each number counts, see the response fields.
+        schema:
+          type: string
+          format: date
+        example: '2026-10-01'
+      - name: filters[dateTo]
+        in: query
+        description: Creation date to (inclusive, the whole day), compared like `filters[dateFrom]`.
+        schema:
+          type: string
+          format: date
+        example: '2026-10-31'
+      responses:
+        '200':
+          description: Return statistics of the account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnShipmentStatistics'
+              example:
+                returnedToSender: 1
+                labelsGenerated: 4
+                labelsUsed: 3
+                labelsGeneratedAndUsed: 3
+                returnShipmentTotalGrossPrices:
+                - amount: '5.50'
+                  currency: EUR
+                - amount: '35.00'
+                  currency: PLN
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -12406,7 +12541,7 @@ paths:
       description: Paginated list of the caller's drafts. Each item has the draft data in `draft`; drafts from marketplaces
         also carry the imported sale in `metadata` (absent for CSV drafts). Items bought in one cart from the same auction
         are merged into one draft with several `metadata.items`. Empty fields are omitted, except `orderNumber`, `orderStatus`
-        and `importFileId`, which are always present. Without `draftOrigin`, `id` or `importFileId` filters, CSV and copied
+        and `importFileId`, which are always present. Without `draftOrigin`, `id` or `importFileId` filters, Amazon imports, CSV and copied
         drafts are not listed. When `draftsOrigin` is used, `receiver` and `auction` are ignored.
       parameters:
       - name: limit
@@ -12427,7 +12562,7 @@ paths:
       - name: filters[draftOrigin]
         in: query
         required: false
-        description: 1 Allegro, 2 eBay, 3 CSV, 4 copy, 5 Erli, 6 eMAG, 7 Etsy, 8 Sellasist.
+        description: 1 Allegro, 2 eBay, 3 CSV, 4 copy, 5 Erli, 6 eMAG, 7 Etsy, 8 Sellasist, 9 Amazon.
         schema:
           type: integer
           enum:
@@ -12439,6 +12574,7 @@ paths:
           - 6
           - 7
           - 8
+          - 9
       - name: filters[draftsOrigin]
         in: query
         required: false
@@ -12684,6 +12820,93 @@ paths:
                   '[shipment][integrationName]': Wrong integration name
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /v1/user/order/drafts/import/sources:
+    get:
+      operationId: orderDraftImportSources
+      tags:
+        - 'Order Drafts'
+      summary: 'List order import sources'
+      description: 'Returns GlobKurier CSV and Amazon FBM. GlobKurier is always available. External sources require an enabled_sources flag and a registered header mapping; all flags default to false. Only the Amazon order-report draft mapping is registered. No seller accounts or pilot lists are required.'
+      parameters:
+        -
+          $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        '200':
+          description: 'Successful operation.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalImportSources'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          description: Unexpected server error.
+  /v1/user/order/drafts/import/external/preview:
+    post:
+      operationId: orderDraftExternalImportPreview
+      tags:
+        - 'Order Drafts'
+      summary: 'Preview a native order export'
+      description: 'Read-only; stores no upload, draft, file or deduplication reservation. Status precedence: invalid identity/structure, duplicate identity, invalid data, incomplete. A valid empty report returns EMPTY_REPORT. Limits count order groups, not product quantities. The Amazon report is read as raw TSV: a double quote is ordinary text and blank lines are skipped. A file with no trace of UTF-8 (no BOM, no multibyte sequence) is read as Windows-1252 with the ENCODING_CONVERTED warning in `diagnostics`; a UTF-8 file with a broken byte and UTF-16 are rejected with UNSUPPORTED_ENCODING.'
+      parameters:
+        -
+          $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        '200':
+          description: 'Successful operation.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalImportPreview'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          description: 'Request validation errors (`fields`) or one import error. An import error names the request field to change in `errors[].field` and its stable code in `errors[].code` (also in `errorCodes` with the `x-error-codes` header); a file error carries the report location as `{{ record }}`, `{{ lineStart }}` and `{{ lineEnd }}` in `errors[].parameters`. Codes: `source` SOURCE_DISABLED; `file` INVALID_BASE64, FILE_TOO_LARGE, UNSUPPORTED_REPORT, UNSUPPORTED_ENCODING, AMBIGUOUS_FORMAT, MALFORMED_FILE, ORDER_LIMIT_EXCEEDED, FILE_COMPLEXITY_EXCEEDED.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unexpected server error.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalImportPreviewRequest'
+  /v1/user/order/drafts/import/external/commit:
+    post:
+      operationId: orderDraftExternalImportCommit
+      tags:
+        - 'Order Drafts'
+      summary: 'Confirm selected orders from a preview'
+      description: 'Re-analyzes original file bytes; client draft/userId/contentFingerprint fields are ignored. Parser, normalization, limits or analysis changes require a new preview (PREVIEW_STALE). Existing identities are skipped, including imports completed after preview; new invalid candidates are rejected. One transaction saves all new drafts and the idempotency result. Completed identical requests replay before source/parser checks, even when the source is disabled. A reused key with different semantic input returns IDEMPOTENCY_CONFLICT. Selection order and Data URL MIME do not change request identity.'
+      parameters:
+        -
+          $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        '200':
+          description: 'Successful operation.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalImportCommit'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '400':
+          description: 'Request validation errors (`fields`) or one import error. An import error names the request field to change in `errors[].field` and its stable code in `errors[].code` (also in `errorCodes` with the `x-error-codes` header). Codes: `source` SOURCE_DISABLED; `previewFingerprint` PREVIEW_STALE (the file no longer gives the previewed result, including a file error; preview again to see it); `selectedCandidateIds` INVALID_SELECTION; `idempotencyKey` IDEMPOTENCY_CONFLICT, IMPORT_IN_PROGRESS (another import or a deactivation of this account holds its import lock for over 5 s; nothing was saved, retry with the same key); `file` INVALID_BASE64, FILE_TOO_LARGE, MALFORMED_FILE (the Data URL itself).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Unexpected server error.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExternalImportCommitRequest'
   /v1/user/order/drafts/import/file:
     delete:
       operationId: orderDraftDeleteImportFile
@@ -14924,6 +15147,543 @@ components:
         type: string
         example: PLN
   schemas:
+    ExternalImportSource:
+      type: string
+      enum:
+        - amazon-fbm
+    ExternalImportLimits:
+      type: object
+      properties:
+        maxFileBytes:
+          type: integer
+          minimum: 1
+          enum:
+            - 5242880
+        maxOrders:
+          type: integer
+          minimum: 1
+      required:
+        - maxFileBytes
+        - maxOrders
+    ExternalImportSourceRow:
+      type: object
+      properties:
+        record:
+          type: integer
+          minimum: 1
+        lineStart:
+          type: integer
+          minimum: 1
+        lineEnd:
+          type: integer
+          minimum: 1
+      required:
+        - record
+        - lineStart
+        - lineEnd
+    ExternalImportDiagnostic:
+      type: object
+      properties:
+        code:
+          type: string
+          enum:
+            - IMPORT_IN_PROGRESS
+            - INVALID_BASE64
+            - SOURCE_DISABLED
+            - PREVIEW_STALE
+            - IDEMPOTENCY_CONFLICT
+            - FILE_TOO_LARGE
+            - UNSUPPORTED_REPORT
+            - UNSUPPORTED_ENCODING
+            - ENCODING_CONVERTED
+            - AMBIGUOUS_FORMAT
+            - MALFORMED_FILE
+            - ORDER_LIMIT_EXCEEDED
+            - INVALID_SELECTION
+            - EMPTY_REPORT
+            - MISSING_ORDER_ID
+            - CONFLICTING_ADDRESS
+            - CONFLICTING_ITEM
+            - FIELD_TOO_LONG
+            - INVALID_PHONE
+            - INVALID_EMAIL
+            - UNKNOWN_COUNTRY
+            - MISSING_SHIPPING_DATA
+            - UNKNOWN_ORDER_STATUS
+            - SHIPPING_STATUS_UNCONFIRMED
+            - ALREADY_IMPORTED
+            - SOURCE_CONTENT_CHANGED
+            - FILE_COMPLEXITY_EXCEEDED
+            - INVALID_ORDER_ID
+            - INVALID_VALUE
+            - DUPLICATE_ITEM
+            - AMBIGUOUS_ITEM
+            - AMBIGUOUS_ADDRESS
+            - UNMAPPED_ADDRESS_DATA
+            - REFERENCE_NOT_COPIED
+            - UNKNOWN_REGION
+        severity:
+          type: string
+          enum:
+            - error
+            - warning
+            - info
+        field:
+          type: string
+          nullable: true
+        sourceRows:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExternalImportSourceRow'
+        message:
+          type: string
+          description: 'Localized PL/EN/DE; use code for application logic.'
+      required:
+        - code
+        - severity
+        - field
+        - sourceRows
+        - message
+    ExternalImportPreviewRequest:
+      type: object
+      properties:
+        source:
+          type: string
+          enum:
+            - amazon-fbm
+        fileName:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: 'UTF-8 filename without path or control characters; supplementary characters are rejected because file_name uses utf8mb3.'
+        file:
+          type: string
+          description: 'Strict base64 Data URL. Original bytes are limited to 5242880 (5 MiB). MIME is not format validation.'
+      required:
+        - source
+        - fileName
+        - file
+    ExternalImportCommitRequest:
+      type: object
+      properties:
+        source:
+          type: string
+          enum:
+            - amazon-fbm
+        fileName:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: 'UTF-8 filename without path or control characters; supplementary characters are rejected because file_name uses utf8mb3.'
+        file:
+          type: string
+          description: 'Strict base64 Data URL. Original bytes are limited to 5242880 (5 MiB). MIME is not format validation.'
+        profileId:
+          type: string
+          maxLength: 255
+        parserVersion:
+          type: string
+          maxLength: 255
+        normalizationVersion:
+          type: string
+          maxLength: 255
+        previewFingerprint:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        selectedCandidateIds:
+          type: array
+          items:
+            type: string
+            pattern: '^[a-f0-9]{64}$'
+          minItems: 1
+          uniqueItems: true
+        idempotencyKey:
+          type: string
+          format: uuid
+          description: 'UUID v4. Keep the exact operation key and request when retrying.'
+      required:
+        - source
+        - fileName
+        - file
+        - profileId
+        - parserVersion
+        - normalizationVersion
+        - previewFingerprint
+        - selectedCandidateIds
+        - idempotencyKey
+    ExternalImportItem:
+      type: object
+      properties:
+        externalItemId:
+          type: string
+          nullable: true
+        sku:
+          type: string
+          nullable: true
+        name:
+          type: string
+          nullable: true
+        quantity:
+          type: string
+          nullable: true
+      required:
+        - externalItemId
+        - sku
+        - name
+        - quantity
+    ExternalImportPrevious:
+      type: object
+      properties:
+        importFileId:
+          type: integer
+          minimum: 1
+          nullable: true
+        orderDraftId:
+          type: integer
+          minimum: 1
+          nullable: true
+        importedAt:
+          type: string
+          format: date-time
+        archived:
+          type: boolean
+        ordered:
+          type: boolean
+        contentChanged:
+          type: boolean
+      required:
+        - importFileId
+        - orderDraftId
+        - importedAt
+        - archived
+        - ordered
+        - contentChanged
+      nullable: true
+    ExternalImportCandidate:
+      type: object
+      properties:
+        candidateId:
+          type: string
+          description: 'Opaque deterministic identity hash, or invalid:<record> for an invalid identity.'
+        externalOrderId:
+          type: string
+          nullable: true
+          maxLength: 255
+        fulfillmentId:
+          type: string
+          nullable: true
+          maxLength: 255
+        sourceRows:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExternalImportSourceRow'
+        status:
+          type: string
+          enum:
+            - ready
+            - incomplete
+            - invalid
+            - duplicate
+        selectable:
+          type: boolean
+          description: 'True only for ready/incomplete.'
+        draft:
+          type: object
+          nullable: true
+          description: 'Informational existing draft payload. The server re-analyzes the file; draft fields are never accepted in the commit request.'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExternalImportItem'
+        diagnostics:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExternalImportDiagnostic'
+        previousImport:
+          $ref: '#/components/schemas/ExternalImportPrevious'
+      required:
+        - candidateId
+        - externalOrderId
+        - fulfillmentId
+        - sourceRows
+        - status
+        - selectable
+        - draft
+        - items
+        - diagnostics
+        - previousImport
+    ExternalImportPreview:
+      type: object
+      properties:
+        contractVersion:
+          type: integer
+          minimum: 1
+          enum:
+            - 1
+        source:
+          type: string
+          enum:
+            - amazon-fbm
+        fileName:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: 'UTF-8 filename without path or control characters; supplementary characters are rejected because file_name uses utf8mb3.'
+        fileSha256:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        profileId:
+          type: string
+        parserVersion:
+          type: string
+        normalizationVersion:
+          type: string
+        previewFingerprint:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        limits:
+          $ref: '#/components/schemas/ExternalImportLimits'
+        summary:
+          type: object
+          properties:
+            totalOrders:
+              type: integer
+              minimum: 0
+            totalItems:
+              type: integer
+              minimum: 0
+            ready:
+              type: integer
+              minimum: 0
+            incomplete:
+              type: integer
+              minimum: 0
+            invalid:
+              type: integer
+              minimum: 0
+            duplicate:
+              type: integer
+              minimum: 0
+          required:
+            - totalOrders
+            - totalItems
+            - ready
+            - incomplete
+            - invalid
+            - duplicate
+        diagnostics:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExternalImportDiagnostic'
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExternalImportCandidate'
+      required:
+        - contractVersion
+        - source
+        - fileName
+        - fileSha256
+        - profileId
+        - parserVersion
+        - normalizationVersion
+        - previewFingerprint
+        - limits
+        - summary
+        - diagnostics
+        - candidates
+    ExternalImportCommit:
+      type: object
+      properties:
+        contractVersion:
+          type: integer
+          minimum: 1
+          enum:
+            - 1
+        importFileId:
+          type: integer
+          minimum: 1
+          nullable: true
+        summary:
+          type: object
+          properties:
+            selected:
+              type: integer
+              minimum: 0
+            imported:
+              type: integer
+              minimum: 0
+            duplicates:
+              type: integer
+              minimum: 0
+          required:
+            - selected
+            - imported
+            - duplicates
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              candidateId:
+                type: string
+                pattern: '^[a-f0-9]{64}$'
+              status:
+                type: string
+                enum:
+                  - imported
+                  - duplicate
+              orderDraftId:
+                type: integer
+                minimum: 1
+                nullable: true
+              importFileId:
+                type: integer
+                minimum: 1
+                nullable: true
+              archived:
+                type: boolean
+            required:
+              - candidateId
+              - status
+              - orderDraftId
+              - importFileId
+              - archived
+      required:
+        - contractVersion
+        - importFileId
+        - summary
+        - results
+    ExternalImportSources:
+      type: object
+      properties:
+        contractVersion:
+          type: integer
+          minimum: 1
+          enum:
+            - 1
+        limits:
+          $ref: '#/components/schemas/ExternalImportLimits'
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                enum:
+                  - globkurier
+                  - amazon-fbm
+              label:
+                type: string
+              mode:
+                type: string
+                enum:
+                  - legacy
+                  - external
+              enabled:
+                type: boolean
+              extensions:
+                type: array
+                items:
+                  type: string
+              profiles:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id:
+                      type: string
+                    parserVersion:
+                      type: string
+                    verifiedExportLocales:
+                      type: array
+                      items:
+                        type: string
+                        enum:
+                          - pl
+                          - en
+                          - de
+                  required:
+                    - id
+                    - parserVersion
+                    - verifiedExportLocales
+              instructions:
+                type: object
+                properties:
+                  title:
+                    type: string
+                  steps:
+                    type: array
+                    items:
+                      type: string
+                  officialUrl:
+                    type: string
+                    format: uri
+                required:
+                  - title
+                  - steps
+                  - officialUrl
+            required:
+              - id
+              - label
+              - mode
+              - enabled
+              - extensions
+              - profiles
+              - instructions
+      required:
+        - contractVersion
+        - limits
+        - results
+    ExternalImportFileMetadata:
+      type: object
+      properties:
+        source:
+          type: string
+          enum:
+            - amazon-fbm
+        profileId:
+          type: string
+        parserVersion:
+          type: string
+      required:
+        - source
+        - profileId
+        - parserVersion
+      nullable: true
+    ExternalImportDraftMetadata:
+      type: object
+      properties:
+        source:
+          type: string
+          enum:
+            - amazon-fbm
+        externalOrderId:
+          type: string
+        fulfillmentId:
+          type: string
+          nullable: true
+        items:
+          type: array
+          nullable: true
+          description: Items as read from the report; `null` after the account was deactivated (personal data is removed
+            from the import history; the drafts themselves are not changed).
+          items:
+            $ref: '#/components/schemas/ExternalImportItem'
+        sourceAddress:
+          type: object
+          description: Delivery fields exactly as read from the report, before normalization. Absent after the account
+            was deactivated (personal data is removed from the import history; the drafts themselves are not changed).
+          additionalProperties:
+            type: string
+            nullable: true
+      required:
+        - source
+        - externalOrderId
+        - fulfillmentId
+        - items
+      nullable: true
     AdrItem:
       type: object
       description: 'One item of dangerous goods in `fields.items` of the ADR addon (GLOBKURIER-10206) - one line of the ADR
@@ -18706,6 +19466,12 @@ components:
         trackingNumber:
           type: string
           nullable: true
+        originalOrderNumber:
+          type: string
+          nullable: true
+          description: For a return order (created from a used return label), the number of the order whose return
+            label it was; null for every other order.
+          example: GK000000000PL
         customDocumentType:
           type: string
           nullable: true
@@ -18773,6 +19539,76 @@ components:
           example: '2025-01-01 12:00:00'
         ordersCount:
           type: integer
+    ReturnShipmentCarrier:
+      type: object
+      properties:
+        carrierName:
+          type: string
+          description: Carrier brand key, the value `filters[carrierNames][]` of `GET /v1/orders` takes.
+          example: DPD
+        brandName:
+          type: string
+          description: Display name of the carrier brand (`Globkurier` when the carrier has no brand).
+          example: DPD Polska
+        logo:
+          type: string
+          description: Logo URL as shown on the brand's orders - the product logo, else the carrier logo, else the
+            GlobKurier logo.
+        usedLabels:
+          type: integer
+          description: Return orders of the brand - return labels the end customers used.
+          example: 1
+        maxLabels:
+          type: integer
+          description: Return labels generated with original orders of the brand, counted per original order (an order
+            with two label rows counts once).
+          example: 3
+    ReturnShipmentStatistics:
+      type: object
+      properties:
+        returnedToSender:
+          type: integer
+          description: Orders the carrier returned to the sender, every order of the account and not only return
+            orders - the total of `GET /v1/orders?filters[status]=RETURNED_TO_SENDER`, by the creation date of the
+            order.
+          example: 1
+        labelsGenerated:
+          type: integer
+          description: Return labels generated with original orders, by the creation date of the original order - the
+            sum of `maxLabels` of `GET /v1/orders/returns/carriers`. Counted per original order (an order with two
+            label rows counts once); an original order without a product is not counted.
+          example: 4
+        labelsUsed:
+          type: integer
+          description: Return orders - return labels the end customers used, cancelled return orders included - the
+            orders of `GET /v1/orders?filters[isReturn]=1` and the sum of `usedLabels` of
+            `GET /v1/orders/returns/carriers`, by the creation date of the return order. A return order without a
+            product is not counted - the list `total` of `GET /v1/orders` counts it, the rows of the list and the
+            carrier tiles do not.
+          example: 3
+        labelsGeneratedAndUsed:
+          type: integer
+          description: Of the `labelsGenerated`, the labels used at any time, also after `filters[dateTo]`. The base
+            of the share of used labels - `labelsUsed` / `labelsGenerated` is not one, as the two count different
+            orders, so `labelsUsed` may exceed `labelsGenerated`. Counted per original order (an order with two label
+            rows counts once); an original order without a product is not counted.
+          example: 3
+        returnShipmentTotalGrossPrices:
+          type: array
+          description: Total gross price of the `labelsUsed` return orders per currency, without the cancelled ones,
+            which the customer does not pay for. A return order without a product is not counted, as in `labelsUsed`.
+            Sorted by `currency`; empty when there is nothing to pay for.
+          items:
+            type: object
+            properties:
+              amount:
+                type: string
+                description: Total gross price as a decimal with two places.
+                example: '35.00'
+              currency:
+                type: string
+                description: ISO 4217 currency code.
+                example: PLN
     OrderStatisticMetric:
       type: string
       enum:
@@ -20655,6 +21491,8 @@ components:
           maxLength: 10
         countryId:
           type: integer
+          nullable: true
+          description: An imported draft can omit the country until its address is completed.
         stateId:
           type: integer
         phone:
@@ -20691,7 +21529,8 @@ components:
           - 6
           - 7
           - 8
-          description: 1 Allegro, 2 eBay, 3 CSV, 4 copy, 5 Erli, 6 eMAG, 7 Etsy, 8 Sellasist.
+          - 9
+          description: 1 Allegro, 2 eBay, 3 CSV, 4 copy, 5 Erli, 6 eMAG, 7 Etsy, 8 Sellasist, 9 Amazon.
         collectionType:
           type: string
           enum:
@@ -20817,6 +21656,8 @@ components:
                 $ref: '#/components/schemas/OrderDraft'
               metadata:
                 $ref: '#/components/schemas/OrderDraftMetadata'
+              externalImport:
+                $ref: '#/components/schemas/ExternalImportDraftMetadata'
     OrderDraft:
       type: object
       properties:
@@ -21026,6 +21867,8 @@ components:
               orderedDraftsAmount:
                 type: integer
                 description: Drafts already sent as orders.
+              externalImport:
+                $ref: '#/components/schemas/ExternalImportFileMetadata'
               importDate:
                 type: string
                 example: '2024-01-31 12:00:00'
