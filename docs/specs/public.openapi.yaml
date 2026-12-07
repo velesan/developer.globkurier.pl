@@ -9440,6 +9440,32 @@ paths:
         EU, the DDP/DAP Premium addon the order adds by itself, priced from the landed cost of the declaration, with the
         customs clearance fee it brings; the calculation is stored, so the order of the same shipment reuses it.
         Each offer checks the declaration against its own form and reports the rejected fields in `invalidFields`.
+        Above the GB low value threshold an offer of a carrier the rule covers lists `customs[receiver][eori]` in
+        `missingFields` until the receiver EORI is given, by the rule `POST /v1/order` applies (GLOBKURIER-10410).
+
+        **Pickup date:** a `pickup[date]` the carrier's holiday calendar blocks for the product is in that offer's
+        `invalidFields`, as `POST /v1/order` refuses it (GLOBKURIER-10441); pick a date from
+        `GET /v1/order/pickupTimeRanges`.
+
+        **Dangerous goods (ADR):** declare them as `POST /v1/order` takes them — the `ADR` addon with its items,
+        `addons[ADR][fields][items]` (`AdrItem`, UN numbers from `GET /v1/adr/dangerous-goods`). The ADR surcharge
+        of each offer is then priced from the classes of the items, as the order prices it. A product that does not
+        take a class or UN number (no ADR price in the order currency, a carrier policy) is not offered and is listed
+        in `refusals` with the reason. What the price or the carriage depends on is checked at once and a mistake is a
+        `400` (`ADR_ITEMS_REQUIRED`, `ADR_UN_INVALID`, `ADR_UN_UNKNOWN`, `ADR_UN_PROHIBITED`, `ADR_UN_NOT_SUBJECT`, an
+        `entry` where the class depends on it, a malformed field); what is only not filled in yet (`mode`, `quantity`,
+        `unit`, `packagesCount`, `technicalName`, an `entry` the class does not depend on) is in `missingFields`. The
+        offer hands the items back on its `ADR` addon, together with any other order fields sent with a category, so
+        `offers[].addons` goes to `POST /v1/order` as it is. Send `containsDangerousGoods: true` with the order;
+        sent here, a value that disagrees with the offer's ADR addon is in its `invalidFields`.
+        What the dangerous goods screening would hold before the carrier is named in `dangerousGoods`: the order is
+        accepted, but its shipment waits for an employee's release. That is goods the dictionaries match (an HS code,
+        the content category or a phrase) — declare them with the `ADR` addon — and, while the screening holds
+        shipments, every declared ADR (`source: DECLARED`, one hit per item), because no carrier integration passes
+        ADR data on.
+
+        **Suggested addons:** each offer may list addons the client did not ask for in `suggestedAddons`, each with
+        the price of the order with it; which categories is configured on our side (none by default).
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
       - $ref: '#/components/parameters/XCurrency'
@@ -20141,6 +20167,10 @@ components:
         dutyPayerNumber:
           type: string
           description: The payer's carrier account number a `DUTY_*_OUTER` addon is charged to.
+        containsDangerousGoods:
+          type: boolean
+          description: The sender's statement as in `POST /v1/order`. Optional; when sent, an offer whose ADR addon it
+            disagrees with lists it in `invalidFields`.
         addons:
           type: object
           description: |
@@ -20149,6 +20179,7 @@ components:
             `value` is required for `CASH_ON_DELIVERY`, `INSURANCE`, `INSURANCE_CARGO` and `DECLARED_VALUE`
             (min 1, decimal places of its currency) and ignored for the rest. `currency` is the currency of `value`;
             defaults to the order currency. A category unknown to the API, or one the order adds by itself, is a `400`.
+            The `ADR` addon carries the dangerous goods in `fields.items` (see the description of this endpoint).
           additionalProperties:
             type: object
             description: The addon's other `POST /v1/order` fields may ride along (e.g. `bankAccountNumber` of a cash
@@ -20163,6 +20194,14 @@ components:
               fields:
                 type: object
                 description: The addon category's own fields, as under the addon's `fields` in `POST /v1/order`.
+                properties:
+                  items:
+                    type: array
+                    minItems: 1
+                    maxItems: 20
+                    description: '`ADR` only - the dangerous goods, as in `POST /v1/order`; required with the `ADR` addon.'
+                    items:
+                      $ref: '#/components/schemas/AdrItem'
         discountCode:
           type: string
           minLength: 1
@@ -20224,6 +20263,68 @@ components:
             search budget, gets no hint. Hints carry no price: send the changed request to get the offer and its price.
           items:
             $ref: '#/components/schemas/ProductQuoteHint'
+        refusals:
+          type: array
+          description: Products that serve the route but do not take the dangerous goods the request declares on the
+            `ADR` addon — no change to the request other than other goods brings them in, so they are not hints.
+            Empty without the `ADR` addon.
+          items:
+            $ref: '#/components/schemas/ProductQuoteRefusal'
+        dangerousGoods:
+          type: object
+          nullable: true
+          description: What the dangerous goods screening would hold before the carrier - the declared ADR (any ADR
+            addon, one hit per item) and goods the dictionaries match - the order is accepted, its shipment waits for
+            an employee's release. Null when nothing would hold it or when the screening does not hold shipments; a
+            dictionary that cannot be read leaves out only the dictionary hits (the quote never fails for it).
+          required:
+          - action
+          - hits
+          properties:
+            action:
+              type: string
+              enum:
+              - VERIFY
+              - HOLD
+              description: The strictest rule matched - `VERIFY` (an employee checks the goods) or `HOLD` (not carried
+                without a release).
+            hits:
+              type: array
+              items:
+                type: object
+                required:
+                - source
+                - matchedValue
+                - action
+                properties:
+                  source:
+                    type: string
+                    enum:
+                    - HS
+                    - CONTENT
+                    - KEYWORD
+                    - DECLARED
+                    description: '`HS` - the HS code of a declaration item, `CONTENT` - an HS code of the content
+                      category, `KEYWORD` - a phrase in the content or an item description, `DECLARED` - an ADR item
+                      (`UN1203`, `UN1993/1`) or an ADR addon that names no item (`ADR`).'
+                  matchedValue:
+                    type: string
+                    nullable: true
+                    description: What matched - the HS code of the declaration item (`HS`) or of the chosen content
+                      category (`CONTENT`), or the declared item label (`DECLARED`; `UN` + number, `/entry` when given,
+                      or `ADR` for an addon that names no item - a label for the client, not the key the shipment is
+                      held under). Null for `KEYWORD`, the phrase list is not disclosed - `description` names the
+                      client's text that matched.
+                  action:
+                    type: string
+                    enum:
+                    - VERIFY
+                    - HOLD
+                  description:
+                    type: string
+                    nullable: true
+                    description: The client's text the hit came from - the declaration item description (or name) or
+                      the content.
         customsDeclarationConfigs:
           type: object
           description: The customs declaration forms the offers need, each once, by the offers'
@@ -20231,6 +20332,41 @@ components:
             labels in `Accept-Language`). Empty when no offer needs a declaration.
           additionalProperties:
             type: object
+    ProductQuoteRefusal:
+      type: object
+      required:
+      - carrierName
+      - product
+      - fields
+      properties:
+        carrierName:
+          type: string
+        product:
+          type: object
+          properties:
+            id:
+              type: integer
+            name:
+              type: string
+              nullable: true
+        fields:
+          type: array
+          description: Why, item by item, with the error code (`ADR_CLASS_NOT_ACCEPTED`, `ADR_UN_EXCLUDED`,
+            `ADR_SURCHARGE_NOT_PRICED`) and its message in `Accept-Language`.
+          items:
+            type: object
+            required:
+            - field
+            - code
+            - message
+            properties:
+              field:
+                type: string
+                example: addons[ADR][fields][items][0][un]
+              code:
+                type: string
+              message:
+                type: string
     ProductQuoteHint:
       type: object
       properties:
@@ -20288,18 +20424,23 @@ components:
           - $ref: '#/components/schemas/ProductSearchItem'
         addons:
           type: array
-          description: Send as `addons` of `POST /v1/order`; add the category fields the order asks for (e.g. the bank
-            account of a cash on delivery).
+          description: Send as `addons` of `POST /v1/order`. The order fields sent with a category in the request (e.g.
+            the bank account of a cash on delivery, the `fields.items` of the `ADR` addon) are handed back on its
+            addon, so the list goes to the order as it is; the ones still missing are in `missingFields`.
           items:
             type: object
             required:
             - id
+            additionalProperties: true
             properties:
               id:
                 type: integer
               value:
                 type: number
                 description: Present for value-bearing addons, in the addon's currency.
+              fields:
+                type: object
+                description: The category's own fields, as sent in the request.
         addonDetails:
           type: array
           description: Why each of `addons` is in the offer, for a form that must not let the client uncheck what the
@@ -20374,14 +20515,17 @@ components:
             request body — send them here to see them cleared: `receiverAddress[phone]`, `pickup[date]`, `purpose`,
             `dutyPayerNumber` (a `DUTY_*_OUTER` addon), `customs` (signed-in clients, when the carrier has a
             customs declaration form on the route), `addons[CASH_ON_DELIVERY][bankAccountNumber]` (in `POST /v1/order`
-            on the addon entry) and `addons[<CATEGORY>][fields][<name>]` (in `POST /v1/order` under the addon's
-            `fields`). They never hide an offer — they tell the client what to fill in before ordering it.
+            on the addon entry), `addons[<CATEGORY>][fields][<name>]` (in `POST /v1/order` under the addon's
+            `fields`), `addons[ADR][fields][items][<n>][<field>]` (a dangerous goods item not filled in yet) and
+            `customs[receiver][eori]` (GB above the low value threshold). They never hide an offer — they tell the
+            client what to fill in before ordering it.
           items:
             type: string
         invalidFields:
           type: array
           description: Fields the request already carries that this carrier would reject (e.g. a street too long for
-            it, `customs[commodities][0][hsCode]` its customs declaration form rejects), as paths of this request body.
+            it, `customs[commodities][0][hsCode]` its customs declaration form rejects, a `pickup[date]` on its holiday
+            calendar, `containsDangerousGoods` disagreeing with the offer's ADR addon), as paths of this request body.
             Like missing fields, they do not hide the offer.
           items:
             type: object
@@ -20401,6 +20545,36 @@ components:
               $ref: '#/components/schemas/CarrierAddressFieldLimits'
             receiverAddress:
               $ref: '#/components/schemas/CarrierAddressFieldLimits'
+        suggestedAddons:
+          type: array
+          description: Addons the client did not ask for that this offer can carry, each checked with the order's addon
+            rules and priced like the offer — add `addon` to `addons` to order it. The categories are configured on our
+            side; empty when none are. Insurance is suggested only for a declared value, for that value.
+          items:
+            type: object
+            required:
+            - category
+            - addon
+            - totalGrossPrice
+            - priceGrossDelta
+            properties:
+              category:
+                type: string
+              addon:
+                type: object
+                required:
+                - id
+                properties:
+                  id:
+                    type: integer
+                  value:
+                    type: number
+              totalGrossPrice:
+                type: number
+                description: The gross price of the whole order with the addon, before a discount code.
+              priceGrossDelta:
+                type: number
+                description: What the addon adds to the offer's gross price before a discount code.
     CarrierAddressFieldLimits:
       type: object
       properties:
