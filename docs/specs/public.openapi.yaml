@@ -8459,7 +8459,9 @@ paths:
 
         with `carrierName`, `serviceCode` picks the carrier that owns a product with that service code (a carrier name can be
         shared by several carriers, e.g. `carrierName=Globkurier Crossborder&serviceCode=PACKETA_POINT` lists the PACKETA
-        points); without a matching code the first carrier of that name is used. Points come live from the carrier integration (Globbox
+        points); without a matching code the carrier is chosen by name alone; among carriers sharing a name, one that
+        serves points in the country of `countryId` wins (e.g. `carrierName=inPost-Paczkomaty&countryId=<Spain>` lists
+        the InPost International points), then one whose integration serves points, then the lowest id. Points come live from the carrier integration (Globbox
 
         returns the user''s own profile as the only point); a product without point support returns an empty list.
 
@@ -11320,8 +11322,9 @@ paths:
         \ is supported.\n\nFile rules (v2):\n- The decoded content's detected MIME type must be one of `text/csv`, `text/plain`,\
         \ `application/csv`, `text/x-csv`,\n  `application/vnd.ms-excel`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`;\
         \ maximum 5 MB.\n- The first line is the header with the contact field names (`name`, `email`, `street`, `houseNumber`,\
-        \ `apartmentNumber`,\n  `postCode`, `city`, `countryId`, `contactPerson`, `phone`, `tin`, optional `shortName` of up to 30 characters); delimiter `;` or `,` (not\
-        \ both); UTF-8.\n- Every row is validated and saved like `POST /v1/user/addressBook/sender`. Rows are saved one by\
+        \ `apartmentNumber`,\n  `postCode`, `city`, `countryId`, `contactPerson`, `phone`, `tin`, optional `shortName` of up to 30 characters); delimiter `;`, `,`, a tab\
+        \ or `|`, recognised from the file (values may be quoted); the encoding is recognised from the content (UTF-8, Windows-1250,\
+        \ ISO-8859-2, Windows-1252) and stored in UTF-8.\n- Every row is validated and saved like `POST /v1/user/addressBook/sender`. Rows are saved one by\
         \ one, so on the first invalid\n  row the call returns `400` and the rows before it stay saved.\n"
       x-proxied-to: /public/v2/user/addressBook/sender/import
       parameters:
@@ -12786,15 +12789,67 @@ paths:
       operationId: orderDraftImport
       tags:
       - Order Drafts
-      summary: Import order drafts from a CSV file
-      description: Creates drafts from a base64-encoded CSV file (max 5 MB, `;`-separated, header row as in `GET /v1/user/order/drafts/import/template`).
-        The import is recorded as an import file that can be listed, sent as a whole and deleted. All rows are saved or none.
-        Row errors are reported per row index.
+      summary: Import order drafts from a CSV, XLSX, XLS or ODS file
+      description: Creates drafts from a base64-encoded CSV, XLSX, XLS (Excel 97-2003) or ODS file (header row as in `GET /v1/user/order/drafts/import/template`).
+        The file is recognised from its content, never from its name - text (`.csv`, `.tsv`, `.txt`), Excel (`.xlsx`,
+        `.xlsm`, `.xltx`, `.xltm`, `.xls`, `.xlt`; macros are never run, only the saved cell values are read) and
+        OpenDocument (`.ods`, `.ots`). An Excel binary workbook (`.xlsb`), an Apple Numbers file and a flat
+        OpenDocument file (`.fods`) are refused with a hint to save the file as XLSX or CSV.
+        Of a spreadsheet the active sheet is read, a title above the table (a row
+        filling one cell) is skipped, cell values are read without their formatting - a number without a decimal part
+        as an integer, a date as `Y-m-d`, a formula as the value saved with it; a value the cell format only displays
+        is lost (a postcode `01067` stored as the number 1067 comes as `1067`), hidden rows are read too; cells are
+        taken as typed, nothing in them is URL-decoded. An Excel 5.0/95 or older file, a password-protected workbook, a
+        damaged one, one too large once unpacked and one whose cells would make more than 20 MB of text are refused.
+        The encoding is recognised from the content and the text is stored in UTF-8 - UTF-8, UTF-16 and UTF-32 (with or
+        without a byte order mark; Excel's "Unicode Text" is UTF-16 with tabs), Windows-1250, ISO-8859-2 and
+        Windows-1252 (between single-byte encodings the most plausible decoding wins, a tie goes to Windows-1250, or
+        to Windows-1252 for a Western European `Accept-Language`); `detectedEncoding` names the one used. A row with a
+        character that cannot be stored (above U+FFFF, e.g. an emoji) is rejected in `rejectedRows`; so is a row of a
+        UTF-8 file holding a byte that is not UTF-8 (the file stays UTF-8 when its valid characters outnumber such
+        bytes, when it starts with the UTF-8 byte order mark, or when no single-byte encoding reads it). The column separator is recognised too - `;`, `,`, a tab or `|`, values may be quoted
+        (`"Kowalski, Jan"`), a quote inside a quoted value doubled (RFC 4180; a backslash is an ordinary character).
+        Tab-separated text is often written without quoting (the Amazon order report), so there a quote is data and
+        only a whole value in quotes with its inner quotes doubled is unquoted; a tab inside a value is not supported. Of the
+        separators splitting the header into more than one column, the one most of the first 10 rows agree with wins
+        (then the one giving more columns, then the order above); `detectedDelimiter` names it.
+        The import is recorded as an import file that can be listed, sent as a whole and deleted. The import is partial
+        - a row with any invalid field, or with another number of columns than the header (under `[row]`), is skipped
+        and reported in `rejectedRows`, the other rows are saved together; a
+        column the import does not know is ignored and reported in `ignoredColumns` when at least one row fills it
+        (`customs_*` columns and addon checkbox columns are read). Columns need not be named as in the template - each
+        column of the file is read, from the strongest rule, as `columnMapping` of this request assigns it, as the
+        account assigned a column of the same name in an earlier import (names compared without case, diacritics and
+        punctuation; the text in brackets counts, so "Telefon (nadawca)" and "Telefon (odbiorca)" are two names; shared
+        by the main account and its sub-accounts, the last assignment wins), by its template name, or by a name known
+        for a template column in Polish, English or German (the template labels, "Telefon", "PLZ", "Nr
+        zamówienia"...; here the text in brackets is ignored). A name without a side ("Telefon", "Miasto", "Imię i nazwisko")
+        is the receiver's, the sender's only when the name says so ("Telefon nadawcy", "Absender"). Each template
+        column is read from the first column of the file naming it; a later one is not read and is reported in
+        `ignoredColumns`. Columns read under another name are reported in `mappedColumns`. The assignments of
+        `columnMapping` are remembered on the account once the import went through (a queued import - once queued).
+        `POST /v1/user/order/drafts/import/columns` shows how a file's columns would be read before it is imported. The optional `external_order_id` column (seller order
+        number, max 64 characters) is stored on the draft as written - unlike the other cells of a CSV it is not
+        URL-decoded; in `sender_email` and `receiver_email` a `+` stays (`jan+sklep@gmail.com`), only `%XX` is decoded; a row whose number the account already imported through this endpoint (a draft an order was
+        placed from included, even archived; a draft or import the customer deleted without an order frees its numbers
+        to be imported again) or that repeats an earlier row of the same file is skipped and reported in `duplicates`.
+        A `receiver_street` without `receiver_house_number` is split into street and house number by the receiver's
+        country (every part of the United Kingdom, `GB` included, as England - the house number first); a line the
+        split cannot read is imported whole as the street, without a house number, and refused only when longer than
+        150 characters. Rows are
+        numbered from 1 for the first data row (neither the header nor an empty line is counted), the same way in `rejectedRows`,
+        `duplicates` and the per-row 400. `reference_number` is limited to 15 characters.
+        Limits - the file up to 20 MB; up to 2000 data rows it is imported within the request, up to 50000 in the
+        background (one job per account at a time, 409 otherwise), above that refused; the row limits are set per
+        environment. Rows are saved in batches of 500; a background import saves batch after batch, so drafts appear
+        while it runs and those saved stay if it fails.
       parameters:
       - name: fileType
         in: query
-        required: true
-        description: File format; only `csv` is supported.
+        required: false
+        deprecated: true
+        description: Deprecated and ignored - the file format is recognised from the content. When sent, it must still
+          be `csv`.
         schema:
           type: string
           enum:
@@ -12817,24 +12872,53 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 255
-                  description: Name shown in the import file list; defaults to `import_<date>_<time>.csv`.
+                  description: Name shown in the import file list; defaults to `import_<date>_<time>.<csv|xlsx|xls|ods>`.
                   example: orders.csv
+                columnMapping:
+                  type: object
+                  description: Columns of the file assigned to template columns, by their name in the file (as
+                    `sourceColumn` of `POST /v1/user/order/drafts/import/columns` gives it) - a template column, or
+                    null to not read the column. At most 200 names of up to 255 characters; a column the template
+                    does not have is a 400 (`fields.columnMapping`).
+                  maxProperties: 200
+                  additionalProperties:
+                    type: string
+                    nullable: true
+                  example:
+                    Telefon komórkowy: receiver_phone
+                    Kolor: null
       responses:
         '202':
-          description: Drafts imported.
+          description: The file was read. Up to the request limit (2000 data rows by default) it is imported within the
+            request - `status` `done`, at least one row saved or skipped as a duplicate (`importedCount` may be 0 when
+            every row is a duplicate or rejected next to a duplicate). Above it it is queued for the background import -
+            `status` `queued`, follow it at `href` (`GET /v1/user/order/drafts/import/jobs/{id}`).
           content:
             application/json:
               schema:
-                allOf:
-                - $ref: '#/components/schemas/OrderDraftAccepted'
-                - type: object
-                  properties:
-                    importFileId:
-                      type: integer
-                      example: 123
+                oneOf:
+                - allOf:
+                  - $ref: '#/components/schemas/OrderDraftAccepted'
+                  - type: object
+                    properties:
+                      status:
+                        type: string
+                        enum:
+                        - done
+                      totalRows:
+                        type: integer
+                        description: Data rows of the file.
+                        example: 3
+                  - $ref: '#/components/schemas/OrderDraftImportResult'
+                - $ref: '#/components/schemas/OrderDraftImportQueued'
         '400':
-          description: Invalid file type, file, headers or rows. File-level errors use the Error envelope; header and row
-            errors are keyed by row index.
+          description: Nothing could be taken from the file. An invalid parameter - Error envelope with the field it names
+            (`fields.fileType`, `fields.fileName`, `fields.file`, `fields.columnMapping`); a file over 20 MB, an Excel
+            5.0/95 or older file, a password-protected workbook, an XLSB, Numbers or flat ODS file (unsupported format),
+            a damaged spreadsheet or one too large once unpacked, a file with more data rows than the background limit (50000 by default) or more than 200 columns, an unreadable file (encoding) or one
+            without data rows - Error envelope with `fields.file`; a header without any column of the
+            template - Error envelope with `general` ("The file format is not supported."); every row invalid and none a
+            duplicate - per-row errors keyed by data row number (first data row = 1).
           content:
             application/json:
               schema:
@@ -12842,10 +12926,120 @@ paths:
                 - $ref: '#/components/schemas/Error'
                 - $ref: '#/components/schemas/OrderDraftCollectionError'
               example:
-                '0':
-                  '[shipment][integrationName]': Wrong integration name
+                '1':
+                  '[shipment_integration_name]': Wrong integration name
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: The file is above the request limit and the account already has an import queued or running -
+            one background import per account at a time. Send it again once that one is `done` or `failed`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                general:
+                - An earlier import of this account is still running. Wait until it ends and send the file again.
+  /v1/user/order/drafts/import/columns:
+    post:
+      operationId: orderDraftImportColumns
+      tags:
+      - Order Drafts
+      summary: Show how the columns of a file would be read
+      description: The columns of a file for `POST /v1/user/order/drafts/import`, as its import would read them by the
+        account's assignments, the template names and the known names (see that endpoint), before anything is
+        imported - to let the customer assign the columns not recognised (`origin` `none` or `duplicate`) and send the
+        assignment with the import as `columnMapping`. Takes the same file (CSV, XLSX, XLS or ODS, base64, up to 20
+        MB); only its header and first 5 data rows are read, so a large spreadsheet is not read whole. Nothing is saved.
+      parameters:
+      - $ref: '#/components/parameters/AcceptLanguage'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - file
+              properties:
+                file:
+                  type: string
+                  format: byte
+                  description: File content, MIME base64.
+      responses:
+        '200':
+          description: The columns of the file, in its order, and the template columns an assignment may name.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  columns:
+                    type: array
+                    items:
+                      allOf:
+                      - $ref: '#/components/schemas/OrderDraftImportColumn'
+                      - type: object
+                        properties:
+                          sample:
+                            type: string
+                            nullable: true
+                            description: The first value found under the column in the first data rows (up to 100
+                              characters); null when they leave it empty.
+                            example: '+48 600 100 200'
+                  availableColumns:
+                    type: array
+                    description: Template columns in the order of the template, labelled in the language of
+                      `Accept-Language`.
+                    items:
+                      type: object
+                      properties:
+                        column:
+                          type: string
+                          example: receiver_phone
+                        label:
+                          type: string
+                          example: Numer telefonu odbiorcy
+                  detectedFileType:
+                    $ref: '#/components/schemas/OrderDraftImportResult/properties/detectedFileType'
+        '400':
+          description: The file cannot be read - Error envelope with `fields.file` (over 20 MB, an Excel 5.0/95 or
+            password-protected workbook, an XLSB, Numbers or flat ODS file, a damaged spreadsheet, a header of more than
+            200 columns, a file that is not text or has no header).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/user/order/drafts/import/jobs/{id}:
+    get:
+      operationId: orderDraftImportJobGet
+      tags:
+      - Order Drafts
+      summary: Status of a background import of order drafts
+      description: An import queued by `POST /v1/user/order/drafts/import` (a file above the request limit). Poll it
+        until `status` is `done` or `failed`; the counts grow batch after batch while it is `processing`. Only the
+        account that sent the file sees it.
+      parameters:
+      - name: id
+        in: path
+        required: true
+        description: '`importJobId` from the 202 of the import.'
+        schema:
+          type: integer
+      - $ref: '#/components/parameters/AcceptLanguage'
+      responses:
+        '200':
+          description: The job.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDraftImportJob'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /v1/user/order/drafts/import/sources:
     get:
       operationId: orderDraftImportSources
@@ -12999,7 +13193,8 @@ paths:
       summary: Download the CSV import template
       description: CSV file (UTF-8 with BOM, `;` separator) containing only the header row of the import format. Customs columns
         (`customs_*`) are not offered but still accepted by the import.
-        The last two columns, `sender_short_name` and `receiver_short_name`, are optional (a file without them is still accepted).
+        The last three columns, `sender_short_name`, `receiver_short_name` and `external_order_id` (seller order number,
+        used to skip orders imported before), are optional (a file without them is still accepted).
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
       responses:
@@ -21800,6 +21995,215 @@ components:
         type:
           type: string
           example: GET
+    OrderDraftImportResult:
+      type: object
+      description: What an import of a draft file did, the same in the 202 of an import done within the request and in
+        the status of an import job (counted so far while the job runs).
+      properties:
+        importFileId:
+          type: integer
+          nullable: true
+          description: Import file of the saved drafts; null when no draft was saved.
+          example: 123
+        importedCount:
+          type: integer
+          description: Number of drafts saved.
+          example: 2
+        duplicates:
+          type: array
+          description: Rows skipped because their seller order number was already imported or repeats an
+            earlier row of the file. The first 1000 only, see `duplicatesCount`.
+          items:
+            type: object
+            properties:
+              row:
+                type: integer
+                description: Data row number, counted like the keys of `rejectedRows`.
+                example: 3
+              externalOrderId:
+                type: string
+                example: 028-1234567-1234567
+              orderDraftId:
+                type: integer
+                nullable: true
+                description: Draft imported earlier with this number; null for a repetition within the file.
+                example: 55
+        duplicatesCount:
+          type: integer
+          description: Number of duplicate rows; `duplicates` lists only the first 1000.
+          example: 1
+        rejectedRows:
+          type: object
+          description: Skipped rows with errors - data row number => `[column]` => message, the shape of the
+            per-row 400. Empty object when no row was rejected. The first 1000 rows only, see `rejectedRowsCount`.
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: string
+          example:
+            '2':
+              '[ordered_courier]': The value you selected is not a valid choice.
+        rejectedRowsCount:
+          type: integer
+          description: Number of rejected rows; `rejectedRows` lists only the first 1000.
+          example: 1
+        ignoredColumns:
+          type: array
+          description: Columns of the file the import does not know and did not read. A column is
+            reported when at least one row fills it - one empty on every row lost nothing.
+          items:
+            type: string
+          example:
+          - marketplace
+        mappedColumns:
+          type: array
+          description: Columns of the file read under another name than they have - by a known name (`alias`), by the
+            assignment of the request (`request`) or of the account (`account`).
+          items:
+            $ref: '#/components/schemas/OrderDraftImportColumn'
+          example:
+          - sourceColumn: Telefon
+            column: receiver_phone
+            origin: alias
+        detectedFileType:
+          type: string
+          description: How the file was read - a delimited text file or a spreadsheet.
+          enum:
+          - csv
+          - xlsx
+          - xls
+          - ods
+          example: xlsx
+        detectedEncoding:
+          type: string
+          nullable: true
+          description: Encoding the file was read in (null for a spreadsheet); null when no supported encoding reads it (such a file
+            is refused with 400 unless its content passes as is).
+          enum:
+          - UTF-8
+          - UTF-16LE
+          - UTF-16BE
+          - UTF-32LE
+          - UTF-32BE
+          - Windows-1250
+          - ISO-8859-2
+          - Windows-1252
+          - null
+          example: Windows-1250
+        detectedDelimiter:
+          type: string
+          nullable: true
+          description: Column separator the file was split by (`;` also for a file of one column); null
+            when the file was not read as text.
+          enum:
+          - ;
+          - ','
+          - "\t"
+          - '|'
+          - null
+          example: ;
+    OrderDraftImportQueued:
+      type: object
+      description: The file was read and queued for the background import; follow it at `href`.
+      properties:
+        status:
+          type: string
+          enum:
+          - queued
+        importJobId:
+          type: integer
+          example: 42
+        href:
+          type: string
+          example: /user/order/drafts/import/jobs/42
+        title:
+          type: string
+          example: Get the order draft import job
+        type:
+          type: string
+          example: GET
+        totalRows:
+          type: integer
+          description: Data rows of the file.
+          example: 12000
+        detectedFileType:
+          $ref: '#/components/schemas/OrderDraftImportResult/properties/detectedFileType'
+        detectedEncoding:
+          $ref: '#/components/schemas/OrderDraftImportResult/properties/detectedEncoding'
+        detectedDelimiter:
+          $ref: '#/components/schemas/OrderDraftImportResult/properties/detectedDelimiter'
+        ignoredColumns:
+          $ref: '#/components/schemas/OrderDraftImportResult/properties/ignoredColumns'
+        mappedColumns:
+          $ref: '#/components/schemas/OrderDraftImportResult/properties/mappedColumns'
+    OrderDraftImportColumn:
+      type: object
+      description: A column of a customer's file and the template column it is read as.
+      required:
+      - sourceColumn
+      - column
+      - origin
+      properties:
+        sourceColumn:
+          type: string
+          description: The name of the column in the file (its header, without surrounding spaces).
+          example: Telefon
+        column:
+          type: string
+          nullable: true
+          description: The template column it is read as; null when it is not read.
+          example: receiver_phone
+        origin:
+          type: string
+          description: Why - `request` assigned in the request (also to null), `account` assigned by the account in an
+            earlier import (also to null), `exact` named as in the template, `alias` a name known for that column,
+            `duplicate` an earlier column of the file is read as the same one (not read), `none` not recognised (not
+            read).
+          enum:
+          - request
+          - account
+          - exact
+          - alias
+          - duplicate
+          - none
+          example: alias
+    OrderDraftImportJob:
+      allOf:
+      - type: object
+        properties:
+          importJobId:
+            type: integer
+            example: 42
+          status:
+            type: string
+            description: '`queued` - waiting for the worker; `processing` - being imported, the counts grow batch after
+              batch; `done` - finished, the counts are final; `failed` - stopped for good, see `error` (drafts saved
+              before stay, `processedRows` tells how far it got).'
+            enum:
+            - queued
+            - processing
+            - done
+            - failed
+          fileName:
+            type: string
+            example: orders.csv
+          totalRows:
+            type: integer
+            example: 12000
+          processedRows:
+            type: integer
+            description: Data rows read so far (saved, rejected or skipped as duplicates).
+            example: 4500
+          queuePosition:
+            type: integer
+            nullable: true
+            description: Jobs of all accounts taken before this one; null unless `queued`.
+            example: 0
+          error:
+            type: string
+            nullable: true
+            description: Why a `failed` job stopped, in the language of the request.
+      - $ref: '#/components/schemas/OrderDraftImportResult'
     OrderDraftCollectionError:
       type: object
       description: '`general` errors and/or, per element/row index, field path => message.'
@@ -21889,6 +22293,13 @@ components:
           type: string
         referenceNumber:
           type: string
+        externalOrderId:
+          type: string
+          maxLength: 64
+          description: Seller order number the draft was imported with (`external_order_id` column of the CSV import, or
+            the Amazon order number). Read-only - the draft add and edit endpoints refuse the field. Omitted when the draft
+            has none.
+          example: 028-1234567-1234567
         description:
           type: string
         purpose:
