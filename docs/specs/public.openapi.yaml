@@ -6308,6 +6308,8 @@ paths:
 
         once per e-mail per month and only to customers with at most one order of the current week; otherwise `404` is returned.
 
+        When eKomi does not answer within 1 second the popup is not offered either (`404`).
+
         '
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
@@ -7658,7 +7660,10 @@ paths:
       description: 'Validates an order payload with the same structure as `POST /v1/order` without creating the order. All
         top-level fields are
 
-        optional; only the sent fields are checked, plus carrier-specific address rules for the selected product. Full addresses
+        optional; only the sent fields are checked, plus carrier-specific address rules for the selected product. A signed-in
+        account is checked with the sender `POST /v1/order` would take: `senderAddressId` fills the sender from the address
+        book, and without the `senderAddress` key the profile address is used and checked (`400` on `senderAddress[...]`
+        when it breaks the rules). Full addresses
         may be
 
         sent and are split into street/house number where possible. Authenticated users must have complete profile data (`400`
@@ -13295,9 +13300,24 @@ paths:
         or `importFileId` (all active drafts of a CSV import), never both. Drafts must be active, belong to the caller and
         not be ordered yet. With `customsDeclarationTemplateId` the saved customs declaration is applied to the drafts whose
         carrier and countries match it; the others are reported per draft, and if none match nothing is sent. Errors per draft
-        carry `column`/`columnLabel` naming the CSV column.
+        carry `column`/`columnLabel` naming the CSV column. With `async=1` the request is only validated and the batch
+        is sent in the background, the answer being `202` with a `batchId`, and `GET /v1/user/order/drafts/order/batch/{batchId}` tells when it is done and with what result
+        (SUP-2539). A batch with `customsDeclarationTemplateId`, or with a draft carrying its own customs declaration, is
+        always sent within the request (the declaration is written with the caller's token, which is not queued), and so
+        is a batch that cannot be queued; all of them answer as without `async`.
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
+      - name: async
+        in: query
+        required: false
+        description: '`1` sends the batch in the background and answers `202` with a `batchId`. Ignored with `customsDeclarationTemplateId`,
+          when a selected draft carries its own customs declaration, or when the batch cannot be queued: the batch is then
+          sent within the request and answered as without `async`.'
+        schema:
+          type: integer
+          enum:
+          - 0
+          - 1
       requestBody:
         required: true
         content:
@@ -13316,6 +13336,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OrderDraftBatchResult'
+        '202':
+          description: '`async=1`: the batch is queued. Poll `href` for its result.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDraftBatchQueued'
         '207':
           description: Some drafts sent, some failed (same body shape).
           content:
@@ -13332,6 +13358,36 @@ paths:
                 - $ref: '#/components/schemas/OrderDraftBatchResult'
         '401':
           $ref: '#/components/responses/Unauthorized'
+  /v1/user/order/drafts/order/batch/{batchId}:
+    get:
+      operationId: orderDraftBatchGetStatus
+      tags:
+      - Order Drafts
+      summary: Status of a batch of order drafts sent in the background
+      description: 'Where a batch sent with `POST /v1/user/order/drafts/order?async=1` stands: `pending`, `done` or
+        `failed`. When `done`, `statusCode` and `result` are what the synchronous call would have answered (200 all sent,
+        207 some failed, 400 none sent). Kept for 30 days. `404` for a batch of another account or an unknown one
+        (SUP-2539).'
+      parameters:
+      - $ref: '#/components/parameters/AcceptLanguage'
+      - name: batchId
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+          example: 0123456789abcdef0123456789abcdef
+      responses:
+        '200':
+          description: The batch.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDraftBatchStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: No such batch for this account (empty body).
   /v1/user/order/photo:
     get:
       operationId: orderPhotoGetR03
@@ -14359,6 +14415,10 @@ paths:
 
         A sub-account sees only its own operations. All filters are optional. `amount` is signed (negative = charge).
 
+        `total` is kept for up to 2 minutes per account and set of filters, so a payment made in that time may not be
+
+        counted in it yet.
+
         '
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
@@ -14396,7 +14456,8 @@ paths:
       - name: filters[status]
         in: query
         required: false
-        description: Payment status.
+        description: Payment status. Applies to the deferred-payment orders too (since SUP-2579; before, they were listed
+          whatever the status) - `WAITING` lists those not canceled, `CANCELED` the canceled ones, `COMPLETED` none of them.
         schema:
           type: string
           enum:
@@ -14406,7 +14467,9 @@ paths:
       - name: filters[type]
         in: query
         required: false
-        description: Financial operation type identifier (1-38).
+        description: Financial operation type identifier (1-38). Deferred-payment orders (orders paid by deferred bank
+          transfer) are listed only for type 6 (or without this filter), and since SUP-2579 type 6 does return them; any
+          other type lists the account's financial operations of that type alone.
         schema:
           type: integer
           minimum: 1
@@ -14787,6 +14850,12 @@ paths:
         are converted to the `X-Currency` currency. `filter[]` limits the counters returned (unknown names ignored,
 
         none = all); a sub-account always gets the set allowed by its parent account and the filter is ignored.
+
+        Freshness: `receivablePayment` and `excessPayment` come from the accounting system and are fresh for 15 minutes;
+
+        after that the last known value (kept up to 7 days) is returned and refreshed after the response, so a later
+
+        call shows the new one. `savedPayments` is kept for up to 30 minutes per account.
 
         '
       parameters:
@@ -17768,11 +17837,45 @@ components:
               purpose:
                 type: string
                 default: '-'
+    OrderDraftBatchQueued:
+      type: object
+      properties:
+        batchId:
+          type: string
+          example: 0123456789abcdef0123456789abcdef
+        href:
+          type: string
+          example: /user/order/drafts/order/batch/0123456789abcdef0123456789abcdef
+        type:
+          type: string
+          example: GET
+    OrderDraftBatchStatus:
+      type: object
+      properties:
+        batchId:
+          type: string
+        status:
+          type: string
+          enum:
+          - pending
+          - done
+          - failed
+        statusCode:
+          type: integer
+          description: When `done`, the status the synchronous call would have answered.
+          example: 207
+        result:
+          description: When `done`, the body the synchronous call would have answered (`OrderDraftBatchResult` or an
+            Error envelope).
+        createdAt:
+          type: string
+          example: '2026-12-02 10:00:00'
     OrderCreateRequest:
       type: object
+      description: '`senderAddress` is required for a guest. A signed-in account may send `senderAddressId` instead, or
+        leave the `senderAddress` key out: it then ships from its profile address.'
       required:
       - shipment
-      - senderAddress
       - receiverAddress
       - content
       - paymentId
@@ -17783,6 +17886,19 @@ components:
           - $ref: '#/components/schemas/OrderShipmentInput'
           - required:
             - productId
+        senderAddressId:
+          type: integer
+          description: 'Id of an address from the account''s sender address book (`id` of `GET /v1/user/addressBook/senders`).
+            It is used as the sender. Contact fields sent in `senderAddress` (`name`, `shortName`, `contactPerson`,
+            `phone`, `email`) win over it one by one (e.g. another phone for this one shipment); once any location
+            field is sent (`street`, `houseNumber`, `apartmentNumber`, `postCode`, `city`, `countryId`, `country`,
+            `state`, `stateId`, `fullAddress`, `pointId`), the whole location comes from `senderAddress` and none of it from
+            the address book (`senderAddress: {"country": "DE"}` keeps no street or city of the entry). An id the
+            account does not have answers `400` with `fields.senderAddressId`. Signed-in accounts only. When the request
+            has neither `senderAddressId` nor a `senderAddress` key, a signed-in account ships from its profile address;
+            a `senderAddress` that is sent but is not an object (`null`, `""`) answers `400` with
+            `fields.senderAddress` (SUP-2539).'
+          example: 12
         senderAddress:
           allOf:
           - $ref: '#/components/schemas/OrderAddressInput'
@@ -17925,9 +18041,10 @@ components:
             description: State code; replaces stateId.
     OrderBestPriceRequest:
       type: object
+      description: 'The account may send `senderAddressId` instead of `senderAddress`, or leave the `senderAddress` key
+        out: it then ships from its profile address.'
       required:
       - shipment
-      - senderAddress
       - receiverAddress
       - content
       - paymentId
@@ -17946,6 +18063,19 @@ components:
               serviceCode:
                 type: string
                 description: Carrier-specific service code.
+        senderAddressId:
+          type: integer
+          description: 'Id of an address from the account''s sender address book (`id` of `GET /v1/user/addressBook/senders`).
+            It is used as the sender. Contact fields sent in `senderAddress` (`name`, `shortName`, `contactPerson`,
+            `phone`, `email`) win over it one by one (e.g. another phone for this one shipment); once any location
+            field is sent (`street`, `houseNumber`, `apartmentNumber`, `postCode`, `city`, `countryId`, `country`,
+            `state`, `stateId`, `fullAddress`, `pointId`), the whole location comes from `senderAddress` and none of it from
+            the address book (`senderAddress: {"country": "DE"}` keeps no street or city of the entry). An id the
+            account does not have answers `400` with `fields.senderAddressId`. Signed-in accounts only. When the request
+            has neither `senderAddressId` nor a `senderAddress` key, a signed-in account ships from its profile address;
+            a `senderAddress` that is sent but is not an object (`null`, `""`) answers `400` with
+            `fields.senderAddress` (SUP-2539).'
+          example: 12
         senderAddress:
           $ref: '#/components/schemas/OrderBestPriceAddressInput'
         receiverAddress:
@@ -19348,6 +19478,19 @@ components:
         shipment:
           type: object
           additionalProperties: true
+        senderAddressId:
+          type: integer
+          description: 'Id of an address from the account''s sender address book (`id` of `GET /v1/user/addressBook/senders`).
+            It is used as the sender. Contact fields sent in `senderAddress` (`name`, `shortName`, `contactPerson`,
+            `phone`, `email`) win over it one by one (e.g. another phone for this one shipment); once any location
+            field is sent (`street`, `houseNumber`, `apartmentNumber`, `postCode`, `city`, `countryId`, `country`,
+            `state`, `stateId`, `fullAddress`, `pointId`), the whole location comes from `senderAddress` and none of it from
+            the address book (`senderAddress: {"country": "DE"}` keeps no street or city of the entry). An id the
+            account does not have answers `400` with `fields.senderAddressId`. Signed-in accounts only. When the request
+            has neither `senderAddressId` nor a `senderAddress` key, a signed-in account ships from its profile address;
+            a `senderAddress` that is sent but is not an object (`null`, `""`) answers `400` with
+            `fields.senderAddress` (SUP-2539).'
+          example: 12
         senderAddress:
           type: object
           additionalProperties: true
