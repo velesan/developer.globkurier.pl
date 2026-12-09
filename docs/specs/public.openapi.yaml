@@ -4195,6 +4195,16 @@ paths:
         in the recording mode (a switch of the operations team, not a request parameter), such a number is accepted and
         stored as typed instead of being refused.
 
+        - The paid addon of the category `RECEIVER_DUTY_ESTIMATE` (inform the receiver about the estimated duty; GLOBKURIER-10427)
+        is allowed only with the DAP or DAP Premium incoterms, or when no `DUTY_*` addon is selected (DAP is the default,
+        for products that offer a plain DAP option; for others the missing choice ends with the separate error `The selected
+        incoterms option DAP is not available.`); with any other incoterms addon it is refused with `400` at
+        `addons[<n>][id]` (`The addon is available only with the DAP incoterms.`). It needs `receiverAddress.email`, which is sent the estimate: without it the order is refused with
+        `400` at `receiverAddress[email]` (`The receiver e-mail address is required for the selected addon.`). The addon is
+        for signed-in users only (the estimate is built from the customs declaration): for anybody else the order is refused
+        with `400` at `addons[<n>][id]` (`The addon is available only for signed-in users.`). The addon is
+        not offered for content exempt from customs clearance.
+
         - An order to Great Britain (England, Scotland, Wales; not Northern Ireland, which follows the EU customs rules)
         that carries a customs declaration validated by the customs form (a route with a customs configuration for the
         carrier and content that needs clearance) and whose customs value is more than 135.00 GBP (the sum of
@@ -7674,6 +7684,12 @@ paths:
         The ADR items of the ADR addon (`addons[i][fields][items]`) are checked like on `POST /v1/order` (`AdrItem`
         codes at `addons[i][fields][items][j][...]`); the product rules (class, carrier policy) once `shipment[productId]`
         is sent.
+
+        The addon of the category `RECEIVER_DUTY_ESTIMATE` is checked like on `POST /v1/order`: only with the DAP or DAP
+        Premium incoterms or without a `DUTY_*` addon (`400` at `addons[i][id]`: `The addon is available only with the DAP
+        incoterms.`); only for signed-in users (`400` at `addons[i][id]`: `The addon is available only for signed-in
+        users.`); the missing `receiverAddress.email` (`400` at `receiverAddress[email]`: `The receiver e-mail address
+        is required for the selected addon.`) is reported only when `receiverAddress` is sent.
 
         A name longer than the limit of the carrier is not an error. With `include=labelName` and `shipment[productId]` the
         response of a valid payload carries the name each side gets at the carrier of the product (`labelName`) and whether
@@ -13072,7 +13088,7 @@ paths:
       tags:
         - 'Order Drafts'
       summary: 'Preview a native order export'
-      description: 'Read-only; stores no upload, draft, file or deduplication reservation. Status precedence: invalid identity/structure, duplicate identity, invalid data, incomplete. A valid empty report returns EMPTY_REPORT. Limits count order groups, not product quantities. The Amazon report is read as raw TSV: a double quote is ordinary text and blank lines are skipped. A file with no trace of UTF-8 (no BOM, no multibyte sequence) is read as Windows-1252 with the ENCODING_CONVERTED warning in `diagnostics`; a UTF-8 file with a broken byte and UTF-16 are rejected with UNSUPPORTED_ENCODING.'
+      description: 'Read-only; stores no upload, draft, file or deduplication reservation. Status precedence: invalid identity/structure, duplicate identity, invalid data, incomplete. A removed draft with no placed order is eligible for re-import unless its history has been anonymized. Active drafts, placed orders and anonymized history still count as duplicates. A valid empty report returns EMPTY_REPORT. Limits count order groups, not product quantities. The Amazon report is read as raw TSV: a double quote is ordinary text and blank lines are skipped. A file with no trace of UTF-8 (no BOM, no multibyte sequence) is read as Windows-1252 with the ENCODING_CONVERTED warning in `diagnostics`; a UTF-8 file with a broken byte and UTF-16 are rejected with UNSUPPORTED_ENCODING.'
       parameters:
         -
           $ref: '#/components/parameters/AcceptLanguage'
@@ -13105,7 +13121,7 @@ paths:
       tags:
         - 'Order Drafts'
       summary: 'Confirm selected orders from a preview'
-      description: 'Re-analyzes original file bytes; client draft/userId/contentFingerprint fields are ignored. Parser, normalization, limits or analysis changes require a new preview (PREVIEW_STALE). Existing identities are skipped, including imports completed after preview; new invalid candidates are rejected. One transaction saves all new drafts and the idempotency result. Completed identical requests replay before source/parser checks, even when the source is disabled. A reused key with different semantic input returns IDEMPOTENCY_CONFLICT. Selection order and Data URL MIME do not change request identity.'
+      description: 'Re-analyzes original file bytes; client draft/userId/contentFingerprint fields are ignored. Parser, normalization, limits or analysis changes require a new preview (PREVIEW_STALE). Existing identities are skipped, including imports completed after preview; a removed, unsubmitted draft can be replaced using a new idempotency key (the old key still replays its original result), while placed orders and anonymized history stay protected; new invalid candidates are rejected. One transaction saves all new drafts and the idempotency result. Completed identical requests replay before source/parser checks, even when the source is disabled. A reused key with different semantic input returns IDEMPOTENCY_CONFLICT. Selection order and Data URL MIME do not change request identity.'
       parameters:
         -
           $ref: '#/components/parameters/AcceptLanguage'
@@ -13138,7 +13154,7 @@ paths:
       tags:
       - Order Drafts
       summary: Delete a CSV import
-      description: Deactivates the import file and archives all its drafts in one transaction.
+      description: Deactivates the import file and archives all its drafts in one transaction. External orders without a placed order can then be re-imported with a new confirmation key, unless their import history has been anonymized.
       parameters:
       - name: id
         in: query
@@ -13552,6 +13568,97 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserProxyErrorV2'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /v1/user/order/last:
+    get:
+      operationId: userOrderLastGet
+      tags:
+      - Order Management
+      summary: Number of the last order of the user and of its sub-users
+      description: 'For the Control Tower "repeat the last shipment". The last order is the one saved last (the highest
+        id), not the newest by creation date. `orderNumber` is the last order of the whole user (its own orders and
+        those of its current sub-users; an order left under a sub-user that is no longer its child is ignored),
+        `user.orderNumber` the last order of the signed-in user itself, `subUsers` the last order of every sub-user of
+        the main user, sorted by sub-user id ascending (`orderNumber` null when it has none). Blocked or inactive
+        sub-users are listed too; archived sub-users are not listed and their orders are ignored (they do not count
+        toward `orderNumber` either). A sub-user sees only its own last order, in both `orderNumber` and
+        `user.orderNumber`, and an empty `subUsers`. Nothing to show is a null, never a 404, and the keys are always
+        present. `status=DELIVERED` (no brackets), numbers, lowercase or unknown names, empty values and non-list arrays
+        (`status[a]=DELIVERED`) answer 400: `status` must be a list of status names.
+
+        '
+      parameters:
+      - $ref: '#/components/parameters/AcceptLanguage'
+      - name: status[]
+        in: query
+        required: false
+        description: Narrows the orders that count to these shipment statuses (names, as in the order list). None
+          means every status. Send it as `status[]=DELIVERED&status[]=CANCELED`; at most 9 values, names are
+          case-sensitive.
+        style: form
+        explode: true
+        schema:
+          type: array
+          maxItems: 9
+          items:
+            $ref: '#/components/schemas/OrderShipmentStatus'
+      responses:
+        '200':
+          description: The numbers of the last orders.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - orderNumber
+                - user
+                - subUsers
+                properties:
+                  orderNumber:
+                    type: string
+                    nullable: true
+                  user:
+                    type: object
+                    required:
+                    - orderNumber
+                    properties:
+                      orderNumber:
+                        type: string
+                        nullable: true
+                  subUsers:
+                    type: array
+                    description: Sorted by sub-user id ascending.
+                    items:
+                      type: object
+                      required:
+                      - subUserId
+                      - orderNumber
+                      properties:
+                        subUserId:
+                          type: integer
+                        orderNumber:
+                          type: string
+                          nullable: true
+              example:
+                orderNumber: GK180201111104
+                user:
+                  orderNumber: GK180201111102
+                subUsers:
+                - subUserId: 4
+                  orderNumber: GK180201111104
+                - subUserId: 5
+                  orderNumber: null
+        '400':
+          description: '`status` is not a list of status names (a number, a lowercase or unknown name, `status=DELIVERED`
+            without brackets, an empty value, an associative array such as `status[a]=DELIVERED`, more than 9 values).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                fields:
+                  status: This value should be of type list.
         '401':
           $ref: '#/components/responses/Unauthorized'
   /v1/user/order/{orderNumber}/correction:
@@ -20214,6 +20321,13 @@ components:
         serviceCode:
           type: string
           nullable: true
+        serviceDescription:
+          type: string
+          nullable: true
+          description: |-
+            Customer-facing name of `serviceCode` from the carrier's service code dictionary, in the request
+            language (`lang` cookie, then `Accept-Language`; `cs` reads `cz`, `zh` reads `cn`), English when that
+            one is empty. Null when neither has a name or the product is not linked to a dictionary entry.
         package:
           type: object
           properties:
@@ -20967,6 +21081,27 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProductPricingOffer'
+    ProductPricingProductRow:
+      type: object
+      properties:
+        name:
+          type: string
+        serviceCode:
+          type: string
+          nullable: true
+          description: Carrier service code of the products in the row; null when they have none.
+        serviceDescription:
+          type: string
+          nullable: true
+          description: |-
+            Customer-facing name of the service code from the carrier's service code dictionary, in the request
+            language (`lang` cookie, then `Accept-Language`; `cs` reads `cz`, `zh` reads `cn`), English when that
+            one is empty. The first non-empty description among the products eligible for the row, cheapest or
+            not. Null when none of them has a name or is linked to a dictionary entry.
+        values:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductPricingOffer'
     ProductPricingTable:
       type: object
       properties:
@@ -21028,7 +21163,7 @@ components:
               products:
                 type: array
                 items:
-                  $ref: '#/components/schemas/ProductPricingRow'
+                  $ref: '#/components/schemas/ProductPricingProductRow'
               addons:
                 type: array
                 items:
