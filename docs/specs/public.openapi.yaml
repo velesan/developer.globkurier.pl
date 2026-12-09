@@ -7673,11 +7673,18 @@ paths:
         optional; only the sent fields are checked, plus carrier-specific address rules for the selected product. A signed-in
         account is checked with the sender `POST /v1/order` would take: `senderAddressId` fills the sender from the address
         book, and without the `senderAddress` key the profile address is used and checked (`400` on `senderAddress[...]`
-        when it breaks the rules). Full addresses
+        when it breaks the rules) when the request carries a `receiverAddress` and no `senderAddressId`; a request with
+        none of `senderAddress`, `senderAddressId` and `receiverAddress` (the shipment step of the order form) is
+        validated without a sender (SUP-2595). Full addresses
         may be
 
         sent and are split into street/house number where possible. Authenticated users must have complete profile data (`400`
         otherwise).
+
+        When the address `countryId` is a known country, a sent `stateId` must belong to it and must be blank for countries
+        without states (`hasStates` in `/v1/countries`), the same rule as in `POST /v1/order`. Without a known country only
+        the `stateId` format is checked. A non-empty `postCode` is rejected for countries without postal codes, unless
+        the country still has a known code format in `postCodeFormat` (see `hasPostCodes` in `/v1/countries`).
 
         Unknown top-level fields are rejected with `400`.
 
@@ -17629,6 +17636,8 @@ components:
           type: integer
           nullable: true
           description: State ID from `/v1/states`; required for some products/countries (see `/v1/order/customRequiredFields`).
+            For a known `countryId` the state must belong to that country, and for a country without states (`hasStates`
+            in `/v1/countries`) it must be empty; otherwise `400`.
         pointId:
           type: string
           maxLength: 16
@@ -19594,7 +19603,8 @@ components:
             `state`, `stateId`, `fullAddress`, `pointId`), the whole location comes from `senderAddress` and none of it from
             the address book (`senderAddress: {"country": "DE"}` keeps no street or city of the entry). An id the
             account does not have answers `400` with `fields.senderAddressId`. Signed-in accounts only. When the request
-            has neither `senderAddressId` nor a `senderAddress` key, a signed-in account ships from its profile address;
+            has neither `senderAddressId` nor a `senderAddress` key, a signed-in account ships from its profile address,
+            unless the request carries no `receiverAddress` either: then no sender is assumed (SUP-2595);
             a `senderAddress` that is sent but is not an object (`null`, `""`) answers `400` with
             `fields.senderAddress` (SUP-2539).'
           example: 12
@@ -24038,6 +24048,9 @@ components:
           description: '`GET /v1/states` returns regions for this country.'
         hasPostCodes:
           type: boolean
+          description: '`false`: the country does not use postal codes; endpoints that accept an address reject a non-empty
+            `postCode` for it with `400` (send it empty, `null` or omit it; whitespace-only counts as empty), unless the country still has a known code
+            format in `postCodeFormat`.'
         postCodeFormat:
           type: string
           nullable: true
