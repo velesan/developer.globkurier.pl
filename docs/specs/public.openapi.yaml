@@ -3900,6 +3900,12 @@ paths:
 
         gets a new waiting payment. A cancelled bank transfer is still rejected.
 
+        After a refund of the payment provider an order is paid only while its completed shipment payments minus the
+
+        refunds cover its gross amount. A `NEW_SHIPMENT` order refunded below it can be paid again: it gets a new
+
+        waiting online payment of the whole gross amount, and the refunded payment stays completed.
+
         Sets a `paymentReturnLink` cookie (15 min) used by `/v1/onlinePayment/redirect`; send Ajax calls `withCredentials`.
 
         '
@@ -4024,6 +4030,12 @@ paths:
         Allowed only while the order is still `NEW_SHIPMENT` and the payment is an unpaid bank transfer (type 1),
 
         an unpaid online transfer (type 2), prepaid (type 3) or prepaid collective invoice (type 9).
+
+        A completed bank transfer or online payment of a `NEW_SHIPMENT` order refunded by the payment provider
+
+        (its completed payments minus the refunds no longer cover its gross amount) also counts as unpaid: it stays
+
+        completed and the new online payment is for the whole gross amount.
 
         With a token the order must belong to the account; without a token it must belong to an unregistered user.
 
@@ -4157,6 +4169,10 @@ paths:
 
         - Receiver `street`, `houseNumber`, `phone` and `email` are required or optional depending on the product (see `/v1/order/customRequiredFields`).
 
+        - The `city` of a Polish sender or receiver is replaced with the official (PRG) name of a locality of its `postCode`
+        when exactly one of them matches it written without Polish letters, in another case, with hyphens or by its English
+        or German name (`Krakow` -> `Kraków`); otherwise it is kept as sent.
+
         - `customs` is accepted (and may be required) only for authorized users on routes where the carrier requires a customs
         declaration; its fields are dynamic per carrier (see the customs config).
 
@@ -4214,6 +4230,20 @@ paths:
         (currently Spring) and is judged by the receiver country only. An order without a customs declaration is not
         checked; a declaration in an unknown currency, or one no exchange rate is available for, is skipped (logged on
         our side) and needs no receiver EORI.
+
+        - Address rules of the product''s carrier, each refused with `400` at the field of the side (`senderAddress` or
+        `receiverAddress`), messages translated by `Accept-Language`:
+        `[<side>][houseNumber]` - a house number the carrier requires is missing or blank (DHL both sides; DPD the
+        sender, and the receiver only when not delivered to a point; Poczta Polska the receiver, InPost the sender)
+        ("The selected carrier requires a house number."), or for UPS it
+        is not up to 6 letters or digits, optionally followed by a space, `-` or `/` and up to 6 more;
+        `[<side>][email]` - the e-mail is longer than the carrier takes (DHL 60, Geis/KEX 45, UPS 40, Raben 35
+        characters); `[receiverAddress][pointId]` - checked only for an order otherwise valid: for a carrier whose
+        points come from our point catalogue, a point neither the catalogue nor the carrier (asked live, the id also in
+        upper case) knows ("The selected point … does not exist. Choose a point from the list of points", with a point
+        near the given post code when there is one). When the carrier cannot be asked in time, or the id is longer than
+        64 characters or has characters other than letters, digits, space and `_ - . /`, the point is accepted. The
+        sender point is not checked.
 
 
         The order is queued for creation at the carrier asynchronously; the response contains the order number, hash and its
@@ -4641,7 +4671,14 @@ paths:
 
         The earliest available pickup range not earlier than the original pickup date is chosen automatically.
 
-        Returns `400` (field `hash`) when the pickup cannot be created automatically for this order.
+        Returns `400` (field `hash`) when the pickup cannot be created automatically for this order: the message of
+        `PICKUP.CAN_NOT_BE_CREATED`, or of `PICKUP.TOO_EARLY` when the carrier does not take a courier order for that
+        date yet (FedEx: the pickup date is too far ahead; order the courier again closer to the pickup date). Both
+        are translated by `Accept-Language`.
+
+        The `pickup` of the `201` answer is the range actually booked: for UPS, when the carrier refuses the close time
+        for the location, the courier is ordered once more with the end of the carrier''s configured pickup day, and
+        `pickup.timeTo` shows it.
 
         '
       parameters:
@@ -4667,7 +4704,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/OrderPickupCreated'
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: The pickup was not booked (field `hash`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                tooEarly:
+                  summary: The carrier does not take the courier order for this date yet (PICKUP.TOO_EARLY)
+                  value:
+                    fields:
+                      hash: The carrier does not take a courier order for this date yet. Order the courier again closer
+                        to the pickup date.
+                notCreated:
+                  summary: Any other refusal (PICKUP.CAN_NOT_BE_CREATED)
+                  value:
+                    fields:
+                      hash: Pickup can not be created.
       security:
       - {}
       - tokenAuth: []
@@ -5999,7 +6052,10 @@ paths:
       summary: Pay the order behind the "pay" link
       description: 'Pays the order taken from the token through the same order payment as
         `/v1/onlinePayment/generateForm/order` (a bank transfer order becomes an online payment, a second call reuses
-        the transaction of the first one until it is cancelled, after that a new payment is created) and returns the gateway form. The amount never comes from the request.
+        the transaction of the first one until it is cancelled, after that a new payment is created; a completed
+        payment refunded below the gross amount of an order not yet handed over also gets a new payment of the whole
+        gross amount, the refunded one stays completed) and returns the gateway form. The amount never comes from the
+        request.
 
         Sets the `paymentReturnLink` cookie (15 min) used by `/v1/onlinePayment/redirect`; send Ajax calls `withCredentials`.
         The return links go to the gateway, the cookie and the request log unmasked: a link containing the token, also
@@ -7701,6 +7757,8 @@ paths:
         A name longer than the limit of the carrier is not an error. With `include=labelName` and `shipment[productId]` the
         response of a valid payload carries the name each side gets at the carrier of the product (`labelName`) and whether
         it differs from the full name (`labelNameShortened`); the full name stays on invoices and customs documents.
+
+        Whether a sent `pointId` exists at the carrier is not checked here; `POST /v1/order` checks it.
 
         '
       parameters:
@@ -14570,14 +14628,16 @@ paths:
       - name: filters[status]
         in: query
         required: false
-        description: Payment status. Applies to the deferred-payment orders too (since SUP-2579; before, they were listed
-          whatever the status) - `WAITING` lists those not canceled, `CANCELED` the canceled ones, `COMPLETED` none of them.
+        description: Payment status. `REFUND` lists only the refund entries (negative balancing rows of a refund).
+          Applies to the deferred-payment orders too (since SUP-2579; before, they were listed whatever the status) -
+          `WAITING` lists those not canceled, `CANCELED` the canceled ones, `COMPLETED` and `REFUND` none of them.
         schema:
           type: string
           enum:
           - WAITING
           - CANCELED
           - COMPLETED
+          - REFUND
       - name: filters[type]
         in: query
         required: false
@@ -17222,6 +17282,9 @@ components:
         amountToPay:
           type: number
           format: float
+          description: Amount to pay. For an order not yet handed over whose completed payment was refunded below
+            its gross amount, and only when that payment is in the currency of the order, it is the full gross amount
+            of the order; otherwise the amount of its current payment.
           example: 32.99
         currency:
           type: string
@@ -17232,8 +17295,12 @@ components:
           - PAYABLE
           - PAID
           - NOT_PAYABLE
-          description: '`PAYABLE` = show the "Pay" button (also when an earlier online payment expired or was rejected);
-            `PAID` = already paid; `NOT_PAYABLE` = cancelled order or a payment method that is not paid online.'
+          description: '`PAYABLE` = show the "Pay" button (also when an earlier online payment expired or was rejected,
+            and for an order not yet handed over whose completed payment was refunded below its gross amount);
+            `PAID` = the order has a completed shipment payment; only when the payment provider refunded part of it,
+            the completed payments minus the refunds must still cover its gross amount, unless the order was already
+            handed over to the carrier (a refunded handed-over order stays `PAID`); `NOT_PAYABLE` = cancelled
+            order or a payment method that is not paid online.'
     OrderPaymentLinkSummaryRequest:
       type: object
       required:
@@ -18545,7 +18612,7 @@ components:
       type: object
       additionalProperties: true
       x-unverified: true
-      description: Carrier pickup response plus the chosen range.
+      description: Carrier pickup response plus the range booked (after a UPS close time retry, the later `timeTo`).
       properties:
         pickupNumber:
           type: string
@@ -18891,11 +18958,12 @@ components:
           items:
             $ref: '#/components/schemas/OrderDetailDocument'
         tradeDocuments:
-          type: array
-          nullable: true
-          items:
-            type: object
-            additionalProperties: true
+          description: The trade document manifest of the order; every document in documentList carries source (OrderTradeDocument). A manifest the storage cannot read is rebuilt, so it still comes as an object; an empty array only when an HTTP call made while building the manifest failed.
+          oneOf:
+          - $ref: '#/components/schemas/OrderTradeDocumentManifest'
+          - type: array
+            maxItems: 0
+            items: {}
         links:
           type: array
           description: Possible actions on the order.
@@ -19414,6 +19482,8 @@ components:
                   $ref: '#/components/schemas/OrderTrackingStatus'
     OrderTradeDocument:
       type: object
+      required:
+        - source
       properties:
         name:
           type: string
@@ -19439,6 +19509,14 @@ components:
           type: boolean
         storageName:
           type: string
+        source:
+          type: string
+          nullable: true
+          enum:
+            - CARRIER
+            - CUSTOMER
+            - null
+          description: Who added the document. CARRIER - the carrier returned it when the shipment was created (attached to the label e-mail when its file is available). CUSTOMER - the customer added it, by uploading it to the order (POST /v1/order/tradeDocument, which anyone holding the order hash may call) or from the customs document library of the account, which attaches it to every order of the carrier. null - stored before this field existed, so who added it is unknown. Set by GlobKurier, never taken from the request. Always present.
     OrderTradeDocumentManifest:
       type: object
       properties:
@@ -19466,10 +19544,14 @@ components:
             items:
               type: string
         documentList:
-          type: object
-          description: Attached documents keyed by name.
-          additionalProperties:
-            $ref: '#/components/schemas/OrderTradeDocument'
+          description: Attached documents keyed by name; an empty array when the order has no documents.
+          oneOf:
+          - type: object
+            additionalProperties:
+              $ref: '#/components/schemas/OrderTradeDocument'
+          - type: array
+            maxItems: 0
+            items: {}
     OrderTradeDocumentUpload:
       type: object
       required:
@@ -19693,9 +19775,14 @@ components:
       - DEFERRED
       - null
       description: 'The order''s payment status, the same in the order list and the order details. `COMPLETED` when the
-        order is paid: its current payment is completed or another completed shipment payment of the order exists
-        (customs duty, fees and payments taken from the prepaid balance do not count); otherwise `WAITING` / `CANCELED` is the status of the
-        order''s current payment; `DEFERRED` a deferred bank transfer order (`paymentId` 4) without a current payment
+        order is paid: it has a completed shipment payment and, when the payment provider refunded part of it, its
+        completed shipment payments minus the refunds still cover its gross amount (customs duty, fees and payments
+        taken from the prepaid balance do not count), or its current payment is a completed prepaid one; `WAITING` when
+        the current online or bank transfer payment is completed but the net payments no longer cover the gross amount
+        (e.g. refunded) - only for orders not yet handed over to the carrier, which can be paid again; an order
+        already handed over or cancelled whose online payment was refunded stays `COMPLETED`; otherwise `WAITING` /
+        `CANCELED` / `COMPLETED` is the status of the order''s current payment;
+        `DEFERRED` a deferred bank transfer order (`paymentId` 4) without a current payment
         (an order switched to deferred bank transfer later keeps its previous payment and shows its status); null - no
         current payment and not a deferred bank transfer (e.g. coupon).'
       example: DEFERRED
@@ -23088,10 +23175,16 @@ components:
       properties:
         id:
           type: string
+          description: '`REFUND` is a refund of an online payment by the payment provider: a separate balancing entry
+            with the refunded part of the payment, opposite in sign to it (a refunded top-up has a negative `amount`);
+            the refunded payment itself stays `COMPLETED`. A refund has no links and carries `dateOfRefund`. A refund
+            cancelled or rejected by the provider appears as a `CANCELED` entry with the refund amount (sign opposite to
+            the payment) and `dateOfCancellation`, never with a payment link.'
           enum:
           - WAITING
           - CANCELED
           - COMPLETED
+          - REFUND
         description:
           type: string
         links:
@@ -23110,7 +23203,9 @@ components:
         dateOfRefund:
           type: string
           nullable: true
-          description: Time the money of a paid payment was returned (CANCELED only, null when the payment was cancelled without a refund) - refunded by the payment provider for an online payment, or returned to the prepaid balance for a prepaid payment, `YYYY-MM-DDTHH:MM:SS`.
+          description: Time the money of a paid payment was returned, `YYYY-MM-DDTHH:MM:SS`. Set on a REFUND entry (a
+            refund by the payment provider), and on a CANCELED payment only for a prepaid payment returned to the
+            prepaid balance or for a payment refunded before refunds became separate REFUND entries; null otherwise.
     PaymentUserPayment:
       type: object
       properties:
