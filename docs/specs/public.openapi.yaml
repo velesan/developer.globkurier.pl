@@ -15561,6 +15561,83 @@ paths:
       security:
       - {}
       - tokenAuth: []
+  /v1/zoho/tickets/{ticketId}/replies:
+    post:
+      operationId: zohoReplyToTicketR01
+      tags:
+      - Customer Cases
+      summary: Reply to a submission
+      description: 'Adds the reply of the logged-in user to their own submission (a case of module `Cases`, `id` from `GET
+        /v1/zoho/cases`)
+
+        in Zoho Desk, as a public comment that says it comes from the client: Desk has no API for a message coming in from
+
+        a customer, so it is not a customer message there and Customer Service picks it up through a Desk rule.
+
+        The reply shows in `conversation` of the case only after Zoho''s automation pastes it into the thread, so a client
+
+        should add it to the screen itself. The call is not idempotent: a repeated request adds another comment.
+
+        '
+      x-proxied-to: /public/v2/zoho/tickets/{ticketId}/replies
+      parameters:
+      - name: ticketId
+        in: path
+        required: true
+        description: Zoho Desk ticket id, the `id` of the submission (digits).
+        schema:
+          type: string
+          pattern: ^[0-9]{1,32}$
+        example: '197729000164180001'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ZohoTicketReplyRequestV2'
+            example:
+              message: Dziękuję, kurier był dziś rano.
+      responses:
+        '201':
+          description: Reply added.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ZohoTicketReplyResultV2'
+              example:
+                id: '197729000164190001'
+        '400':
+          description: '`message` is missing, not text, empty after trimming or longer than 5000 characters, or the JSON body
+            is invalid.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyErrorV2'
+              example:
+                fields:
+                  message: Must be text of 1 to 5000 characters.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: The submission does not exist or does not belong to the user (one answer for both). An id that is not
+            1 to 32 digits is a 404 too, without this body.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyErrorV2'
+              example:
+                error: Ticket not found.
+        '503':
+          description: Zoho is unavailable or replying is switched off. When Zoho accepted the comment but its answer did not
+            arrive, the reply may already be there, so do not resend it blindly.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProxyErrorV2'
+              example:
+                error: Temporarily unavailable.
+      security:
+      - tokenAuth: []
 components:
   securitySchemes:
     tokenAuth:
@@ -24014,6 +24091,24 @@ components:
         description:
           type: string
           maxLength: 2000
+    ZohoTicketReplyRequestV2:
+      type: object
+      required:
+      - message
+      properties:
+        message:
+          type: string
+          minLength: 1
+          maxLength: 5000
+          description: Text of the reply; leading and trailing white space is cut off.
+    ZohoTicketReplyResultV2:
+      type: object
+      required:
+      - id
+      properties:
+        id:
+          type: string
+          description: Id of the created comment in Zoho Desk.
     ComplaintEscalationRequestV2:
       type: object
       properties:
@@ -24582,6 +24677,30 @@ components:
           type: string
           format: date-time
           nullable: true
+    ZohoCaseConversationEntryV2:
+      type: object
+      description: One message of the case thread, taken from the text Zoho keeps in `Wiadomo_do_klienta`.
+      required:
+      - date
+      - email
+      - message
+      - isEmployee
+      properties:
+        date:
+          type: string
+          format: date-time
+          nullable: true
+          description: Send time of the message. For text without any dated header (older cases, CRM replies) it is `Modified_Time` of the case, not the time of sending. Null for text written above the newest dated header; that entry is always the last one of `conversation`, as the newest message.
+        email:
+          type: string
+          nullable: true
+          description: Sender address. Null when the sender is a team label (e.g. `globkurier CS`), for text that has no dated header of its own, or when the sender cannot be told apart.
+        message:
+          type: string
+          description: Message text without the quoted earlier message.
+        isEmployee:
+          type: boolean
+          description: True for a sender from the `globkurier.pl` domain or a team label. Text without any dated header, and text above the newest one, is reported as an employee message by default, without the sender being established. Derived from the pasted text, so it is not a proof of authorship.
     ZohoCaseV2:
       type: object
       description: One case (Zoho CRM record or Zoho Desk ticket). Complaint-only fields are present only for complaint modules.
@@ -24604,6 +24723,11 @@ components:
           type: string
           nullable: true
           description: Message/resolution for the client.
+        conversation:
+          type: array
+          description: '`Wiadomo_do_klienta` split into messages, oldest first. Text without dated headers (older cases, CRM replies) is a single employee message dated at the last modification; text above the newest header comes last, without a date; empty when there is no text.'
+          items:
+            $ref: '#/components/schemas/ZohoCaseConversationEntryV2'
         Created_Time:
           type: string
           format: date-time
