@@ -2,8 +2,20 @@ openapi: 3.0.3
 info:
   title: GlobKurier API
   version: 1.0.0
-  description: Public GlobKurier REST API for customers and integrators. Source of truth for the Apidog project — Apidog is
+  description: |-
+    Public GlobKurier REST API for customers and integrators. Source of truth for the Apidog project — Apidog is
     updated from this file. Generated from the code and kept in sync by `minotaur/bin/api-documentation-check`.
+
+    **OAuth applications.** A token that Keycloak issued to an OAuth application (`oauthBearer`) has exactly the
+    permissions of the account that granted it, the same as signing in with that account's password: there are no scopes
+    and no endpoint is closed to an application. A switched-off, disabled or blocked application gets `401`, and while the
+    service cannot check the block list `503` with `Retry-After` and `code` `OAUTH_BLOCK_LIST_UNAVAILABLE`.
+
+    **Retirement of the password sign-in.** `POST /v1/auth/login` and the legacy `X-Auth-Token` it returns are being
+    retired. Once the deprecation and the sunset date are set, the responses of `POST /v1/auth/login`,
+    `POST /v1/auth/refresh` and of every call made with a legacy token carry `Deprecation` (`@<unix timestamp>`),
+    `Sunset` and `Link` (`rel="deprecation"`) headers. Later the sign-in and the refresh of an account that moved to OAuth
+    answer `403` with `code` `PASSWORD_LOGIN_DISABLED`.
 servers:
 - url: https://api.globkurier.pl
   description: Production
@@ -11,6 +23,7 @@ servers:
   description: Test (stage)
 security:
 - tokenAuth: []
+- oauthBearer: []
 tags:
 - name: Addons
 - name: Address Book
@@ -100,6 +113,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/addresses:
     get:
       operationId: addressGetPolishAddresses
@@ -166,6 +180,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/adr/dangerous-goods:
     get:
       operationId: adrDangerousGoodsSearch
@@ -380,6 +395,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/agreements:
     get:
       operationId: agreementListR01
@@ -459,6 +475,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/auth/login:
     post:
       operationId: authLoginR01
@@ -496,13 +513,52 @@ paths:
               $ref: '#/components/schemas/AuthLoginRequestV2'
       responses:
         '200':
-          description: Token issued.
+          description: Token issued. Once the deprecation and the sunset date are set the response carries `Deprecation`,
+            `Sunset` and `Link` headers (the password sign-in is being retired).
+          headers:
+            Deprecation:
+              description: '`@<unix timestamp>` of the announcement (RFC 9745).'
+              schema:
+                type: string
+            Sunset:
+              description: HTTP date after which the password sign-in is closed.
+              schema:
+                type: string
+            Link:
+              description: Instructions for moving to OAuth, `rel="deprecation"`.
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthTokenV2'
               example:
                 token: example-token-0000000000000000000000000000000000000000000000000000
+        '403':
+          description: The password sign-in is closed for this account (the password was right). Use OAuth.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  general:
+                    type: array
+                    items:
+                      type: string
+                  code:
+                    type: string
+                    enum:
+                    - PASSWORD_LOGIN_DISABLED
+                  docsUrl:
+                    type: string
+                    description: Instructions for moving to OAuth.
+        '429':
+          description: Too many password checks for an account that moved to OAuth from this address (10 a minute).
+          headers:
+            Retry-After:
+              description: Seconds until the next attempt.
+              schema:
+                type: string
         '400':
           description: Form validation error, wrong e-mail or password, or empty/malformed body.
           content:
@@ -573,6 +629,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/auth/login/google:
     post:
       operationId: authLoginGoogleStartR04
@@ -620,6 +677,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/auth/logout:
     post:
       operationId: authLogoutR01
@@ -666,13 +724,45 @@ paths:
               time: 1 week
       responses:
         '200':
-          description: Token renewed.
+          description: Token renewed. Once the deprecation and the sunset date are set the response carries `Deprecation`,
+            `Sunset` and `Link` headers (the legacy token is being retired).
+          headers:
+            Deprecation:
+              description: '`@<unix timestamp>` of the announcement (RFC 9745).'
+              schema:
+                type: string
+            Sunset:
+              description: HTTP date after which the password sign-in is closed.
+              schema:
+                type: string
+            Link:
+              description: Instructions for moving to OAuth, `rel="deprecation"`.
+              schema:
+                type: string
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/AuthTokenV2'
               example:
                 token: example-token-0000000000000000000000000000000000000000000000000000
+        '403':
+          description: The account moved to OAuth, so its legacy token cannot be extended. Use OAuth.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  general:
+                    type: array
+                    items:
+                      type: string
+                  code:
+                    type: string
+                    enum:
+                    - PASSWORD_LOGIN_DISABLED
+                  docsUrl:
+                    type: string
+                    description: Instructions for moving to OAuth.
         '400':
           description: Invalid `time` format or malformed body.
           content:
@@ -857,6 +947,65 @@ paths:
           description: The logo source answered with something that is not a PNG, JPEG, GIF or WebP image, with an empty
             body, or failed or timed out. Not cached, so the next call asks again.
       security: []
+  /v1/brand/dashboardBanner/{name}:
+    get:
+      operationId: platformGetDashboardBannerImage
+      tags:
+      - Platform
+      summary: Image of a dashboard banner
+      description: 'Returns the WebP image that `imageUrl` of `GET /v1/dashboardBanner` points to.
+
+        `name` is the file name from that URL: the panel names a file after a hash of its bytes, so the same name is always
+
+        the same image and the browser may keep it for a year (`immutable`). A missing image (404) is cacheable for 5 minutes.
+
+        Available without authentication; counted by the anonymous rate limit (per IP).
+
+        '
+      x-proxied-to: /public/v2/brand/dashboard-banner/{name}
+      parameters:
+      - name: name
+        in: path
+        required: true
+        description: Image file name, 32 lowercase hexadecimal characters followed by `.webp`.
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{32}\.webp$
+          example: 0123456789abcdef0123456789abcdef.webp
+      responses:
+        '200':
+          description: The banner image.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: max-age=31536000, public, immutable
+            X-Content-Type-Options:
+              schema:
+                type: string
+                example: nosniff
+          content:
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: No such image (or a file name that does not match the pattern). Empty body.
+          headers:
+            Cache-Control:
+              description: Only when the image does not exist; a file name that does not match the pattern is not cacheable.
+              schema:
+                type: string
+                example: max-age=300, public
+            X-Content-Type-Options:
+              description: Only when the image does not exist, as with `Cache-Control`.
+              schema:
+                type: string
+                example: nosniff
+        '500':
+          description: The image source answered with something that is not WebP, with an empty body, or failed or timed
+            out. Not cached, so the next call asks again.
+      security: []
   /v1/carriers:
     get:
       operationId: carrierListR01
@@ -963,6 +1112,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/cities:
     get:
       operationId: addressGetCitiesByPostCode
@@ -1018,6 +1168,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/cms/opinion:
     post:
       operationId: opinionCreate
@@ -1070,6 +1221,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/cms/opinions:
     get:
       operationId: opinionList
@@ -1105,6 +1257,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/complaints/statistics:
     get:
       operationId: complaintGetStatisticsR01
@@ -1586,6 +1739,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/currencies:
     get:
       operationId: currencyList
@@ -1620,6 +1774,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/customs/config:
     get:
       operationId: customsGetDeclarationConfigR01
@@ -1782,6 +1937,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/customsDocument/invoice:
     get:
       operationId: customsGetInvoiceR01
@@ -2133,6 +2289,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/allegro/account:
     get:
       operationId: integrationAllegroGetAccount
@@ -2170,6 +2327,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: integrationAllegroCreateAccount
       tags:
@@ -2206,6 +2364,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     put:
       operationId: integrationAllegroUpdateAccount
       tags:
@@ -2244,6 +2403,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     delete:
       operationId: integrationAllegroDeleteAccount
       tags:
@@ -2273,6 +2433,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/allegro/account/credentials:
     get:
       operationId: integrationAllegroCollectCredentials
@@ -2316,6 +2477,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/allegro/account/verify:
     get:
       operationId: integrationAllegroOAuthCallback
@@ -2363,6 +2525,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: integrationAllegroVerifyCredentials
       tags:
@@ -2394,6 +2557,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/allowedPlatforms:
     get:
       operationId: integrationListAllowedPlatforms
@@ -2449,6 +2613,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: integrationEmagCreateAccount
       tags:
@@ -2482,6 +2647,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     put:
       operationId: integrationEmagUpdateAccount
       tags:
@@ -2518,6 +2684,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     delete:
       operationId: integrationEmagDeleteAccount
       tags:
@@ -2544,6 +2711,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/emag/account/verify:
     post:
       operationId: integrationEmagVerifyCredentials
@@ -2575,6 +2743,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/erli/account:
     get:
       operationId: integrationErliGetAccount
@@ -2608,6 +2777,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: integrationErliCreateAccount
       tags:
@@ -2641,6 +2811,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     put:
       operationId: integrationErliUpdateAccount
       tags:
@@ -2677,6 +2848,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     delete:
       operationId: integrationErliDeleteAccount
       tags:
@@ -2703,6 +2875,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/erli/account/activate:
     post:
       operationId: integrationErliActivateAccount
@@ -2738,6 +2911,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/erli/account/deactivate:
     post:
       operationId: integrationErliDeactivateAccount
@@ -2770,6 +2944,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/erli/account/verify:
     post:
       operationId: integrationErliVerifyCredentials
@@ -2801,6 +2976,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/etsy/account:
     get:
       operationId: integrationEtsyGetAccount
@@ -2831,6 +3007,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: integrationEtsyCreateAccount
       tags:
@@ -2865,6 +3042,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     put:
       operationId: integrationEtsyUpdateAccount
       tags:
@@ -2898,6 +3076,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     delete:
       operationId: integrationEtsyDeleteAccount
       tags:
@@ -2929,6 +3108,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/etsy/account/credentials:
     get:
       operationId: integrationEtsyCollectCredentials
@@ -2962,6 +3142,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/etsy/account/verify:
     get:
       operationId: integrationEtsyOAuthCallback
@@ -3003,6 +3184,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: integrationEtsyVerify
       tags:
@@ -3051,6 +3233,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/import/deals:
     post:
       operationId: integrationImportDeals
@@ -3134,6 +3317,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: integrationSellasistCreateAccount
       tags:
@@ -3167,6 +3351,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     put:
       operationId: integrationSellasistUpdateAccount
       tags:
@@ -3203,6 +3388,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     delete:
       operationId: integrationSellasistDeleteAccount
       tags:
@@ -3229,6 +3415,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/integrations/tradePlatform/sellasist/account/verify:
     post:
       operationId: integrationSellasistVerifyCredentials
@@ -3260,6 +3447,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/invoice:
     get:
       operationId: invoiceGetFile
@@ -3312,6 +3500,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/invoice/attachments:
     get:
       operationId: invoiceGetAttachmentsCsv
@@ -3363,6 +3552,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/invoice/email:
     get:
       operationId: invoiceGetEmail
@@ -3457,6 +3647,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/invoice/prepaid:
     post:
       operationId: invoicePayByPrepaid
@@ -3497,6 +3688,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/legalDocuments:
     get:
       operationId: legalDocumentListR01
@@ -3534,6 +3726,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/notifications:
     get:
       operationId: notificationInboxList
@@ -3785,6 +3978,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/oauth/etsy:
     post:
       operationId: integrationInitEtsyOAuth
@@ -3839,6 +4033,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/onlinePayment/generateForm/invoice:
     post:
       operationId: paymentGenerateInvoiceForm
@@ -3879,6 +4074,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/onlinePayment/generateForm/order:
     post:
       operationId: paymentGenerateOrderForm
@@ -3943,6 +4139,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/onlinePayment/generateForm/prepaidRecharge:
     post:
       operationId: paymentGeneratePrepaidRechargeForm
@@ -4014,6 +4211,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/onlinePayment/order:
     post:
       operationId: paymentChangeOrderToOnline
@@ -4066,6 +4264,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/onlinePayment/redirect:
     get:
       operationId: paymentRedirectToReturnLink
@@ -4098,6 +4297,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order:
     get:
       operationId: orderGetDetails
@@ -4150,6 +4350,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: orderCreate
       tags:
@@ -4281,6 +4482,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     delete:
       operationId: orderCancel
       tags:
@@ -4332,6 +4534,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/bestPrice:
     post:
       operationId: orderCreateBestPrice
@@ -4615,6 +4818,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/contents:
     get:
       operationId: orderGetContentsR02
@@ -4660,6 +4864,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/createPickup:
     post:
       operationId: orderCreatePickup
@@ -4724,6 +4929,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/custom:
     get:
       operationId: customsGetOrderDeclarationR02
@@ -4818,6 +5024,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/customs:
     get:
       operationId: customsListOrderDeclarationsR02
@@ -4958,8 +5165,17 @@ paths:
 
         Missing HS codes are filled in automatically from the item description.
 
-        When `orderHash` (the client-side hash of the order being prepared) is sent, the calculation is cached under it and
-        reused; `force=true` discards the cached one.
+        When `orderHash` (the client-side hash of the order being prepared) is sent, the calculation is stored with that order
+        and returned for every later request with the same `orderHash`, even when the rest of the body has changed. Send
+        `force=true` after changing the order: it discards the stored calculation and stores the one for the current body.
+
+        Each calculation is a paid call to the calculation provider, so an identical request (same body apart from
+        `orderHash` and `force`, same `X-Currency`) from the same account is answered from a cache until the end of the day (Europe/Warsaw)
+        and does not count against the limit; `force=true` does not bypass it. All callers who are not signed in share one cache
+        that no signed-in account reads. Only new calculations are limited: a signed-in account (sub-accounts count towards
+        their main account) may start up to 200 a day, counted per UTC day, and an administrator is not limited; a caller
+        who is not signed in may start up to 20 an hour per IP address. The limits are not lifted by the quota exemption
+        of `POST /v1/user/apiQuotaExemption`.
 
         Returns `403` with an empty body when the order is no longer editable, and `403` with `[]` when no customs declaration
         is required for the route.
@@ -4996,9 +5212,24 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           description: Order not editable (empty body) or customs not required for the route (`[]`).
+        '429':
+          description: 'Limit of new calculations exceeded (200 a day per account, 20 an hour per IP address for callers who
+            are not signed in). The JSON body names the limit, translated by Accept-Language; retry after the number of
+            seconds in the Retry-After header. Answers from the cache do not count; a calculation the provider fails is not
+            cached, so every retry of it counts. Callers who are not signed in also fall under the per-IP limit of the API, answered with an empty body.'
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds until the limit window ends.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/customs/export-template:
     get:
       operationId: customsExportXlsxTemplateR02
@@ -5090,6 +5321,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/customs/hsCode:
     get:
       operationId: customsResolveHsCode
@@ -5124,6 +5356,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/customs/import:
     post:
       operationId: customsImportXlsxR02
@@ -5220,6 +5453,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/customsDeclarationTemplate:
     get:
       operationId: customsListDeclarationTemplatesR02
@@ -5625,6 +5859,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/group:
     get:
       operationId: orderGroupGet
@@ -5947,6 +6182,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/labels/return:
     get:
       operationId: orderGetReturnLabels
@@ -6001,6 +6237,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/payment-link:
     post:
       operationId: orderPaymentLinkSummary
@@ -6044,6 +6281,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/payment-link/pay:
     post:
       operationId: orderPaymentLinkPay
@@ -6114,6 +6352,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/payments:
     get:
       operationId: orderGetPaymentMethods
@@ -6217,6 +6456,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/pickupTimeRanges:
     get:
       operationId: orderGetPickupTimeRanges
@@ -6363,6 +6603,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/popup:
     get:
       operationId: orderGetReviewPopup
@@ -6400,6 +6641,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/price:
     get:
       operationId: orderGetPrice
@@ -6707,6 +6949,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/productTemplate:
     get:
       operationId: orderListProductTemplatesR02
@@ -7028,6 +7271,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/protocol:
     get:
       operationId: orderGetProtocol
@@ -7075,6 +7319,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/protocol/pickups:
     get:
       operationId: orderListProtocolPickups
@@ -7176,6 +7421,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/status:
     get:
       operationId: orderGetStatusR02
@@ -7272,6 +7518,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/tracking:
     get:
       operationId: orderGetTracking
@@ -7313,6 +7560,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/tracking/list:
     get:
       operationId: orderGetTrackingList
@@ -7366,6 +7614,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/tracking/phone:
     get:
       operationId: orderGetTrackingByPhone
@@ -7425,6 +7674,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/tracking/phone/subscription:
     post:
       operationId: orderPostTrackingPhoneSubscription
@@ -7472,6 +7722,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/tradeDocument:
     get:
       operationId: orderGetTradeDocument
@@ -7513,16 +7764,35 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: orderPostTradeDocument
       tags:
       - Order Documents
       summary: Attach a trade document to the shipment
-      description: 'Attaches a PDF trade document (max 5 MB, base64) to the order. `type` should be one of `typeList` from
+      description: 'Attaches a PDF trade document (max 5 MB, base64) to the order. `type` must be one of `typeList` from
 
-        `GET /v1/order/tradeDocument/manifest`. Sending a document with the same name again overwrites it, unless it was already
+        `GET /v1/order/tradeDocument/manifest` for this order, exactly as returned: the names differ per carrier (FedEx
 
-        sent to the carrier (`400`). Unknown body fields are rejected with `400`.
+        `COMMERCIAL_INVOICE`, UPS `Commercial Invoice`, DHL Express `INV`, Raben `WZ`), so a type from another carrier''s
+
+        convention is rejected with `400` on `fields.type` and the message lists the allowed types; the document is not saved.
+
+        A `type` that is not a string (e.g. `true`) or has characters outside letters, digits, space, `''`, `_` and `-` is
+
+        rejected with `400` before the list is consulted, and the list is not in that message. For an order with a `typeList`, an explicit `null` or an empty `type`
+
+        is rejected with `400` as well.
+
+        An order with an empty `typeList` (carrier without electronic trade documents, content exempt from clearance, or no
+
+        document rule matching the route) takes any `type` with the allowed characters and does not check `null` or an empty
+
+        `type` either, as before. Sending a
+
+        document with the same name again overwrites it, unless it was already sent to the carrier (`400`). Unknown body
+
+        fields are rejected with `400`.
 
         '
       parameters:
@@ -7537,10 +7807,16 @@ paths:
         '201':
           description: Document attached (empty body).
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: Validation failed, including a `type` that is not in the order's `typeList` (`fields.type`, with the
+            allowed types in the message) or an attempt to overwrite a document already sent to the carrier (`fields.name`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     delete:
       operationId: orderDeleteTradeDocument
       tags:
@@ -7574,6 +7850,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/tradeDocument/manifest:
     get:
       operationId: orderGetTradeDocumentManifest
@@ -7620,6 +7897,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/tradeDocument/sync:
     post:
       operationId: orderSyncTradeDocuments
@@ -7717,6 +7995,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/validate:
     post:
       operationId: orderValidate
@@ -7799,6 +8078,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/order/{orderNumber}/customs-document:
     post:
       operationId: orderGenerateCustomsDocumentR02
@@ -8005,6 +8285,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     get:
       operationId: orderGetList
       tags:
@@ -8534,6 +8815,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/points:
     get:
       operationId: pointGetList
@@ -8700,6 +8982,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/points/carriers:
     get:
       operationId: pointGetListForCarriers
@@ -8842,6 +9125,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/points/report:
     get:
       operationId: pointGetCarriersReport
@@ -8874,6 +9158,7 @@ paths:
           description: The account does not have the integrator role (`ROLE_INTEGRATOR`); empty body.
       security:
       - tokenAuth: []
+      - oauthBearer: []
   /v1/product/addons:
     get:
       operationId: productGetAddons
@@ -9077,6 +9362,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/products:
     get:
       operationId: productSearch
@@ -9268,6 +9554,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/products/additionalFilters:
     get:
       operationId: productGetAdditionalFilters
@@ -9312,9 +9599,20 @@ paths:
 
         INSURANCE and CASH_ON_DELIVERY addon prices per value step. `isBestPrice` marks the cheapest offer across carriers.
 
+        A product row is a transport, package type, service code, collection type and delivery type, so a product collected
+        both by a courier and at a point appears in two rows at the same price, unless `collectionTypes` names one of them.
+
         Defaults: carriers DHL, DPD, FedEX, inPost-Kurier, inPost-Paczkomaty; weights 0.5-1000 kg.
 
         A `hash` of a shared price list replaces the query with the stored parameters and prices with that list''s price group.
+
+        A price list link can require signing in: a guest (no valid `x-auth-token`) opening it gets `400` with
+        `fields[hash]` "Log in or create an account to see this price list."; a signed-in user is not affected.
+        A caller with only an `x-shop-token` is a guest here.
+
+        Without a `hash`, a guest gets no prices of the carriers Raben and Raben East: they are dropped from `carriers`
+        and `offers` without an error. When nothing is left the answer is `200` with empty `carriers` and `offers`,
+        not the default carriers.
 
         For a non-PLN `X-Currency` a current exchange rate must exist, otherwise `400`.
 
@@ -9324,7 +9622,8 @@ paths:
       - $ref: '#/components/parameters/XCurrency'
       - name: hash
         in: query
-        description: Shared price-list hash; overrides other parameters.
+        description: Shared price-list hash; overrides other parameters. A guest gets `400` for a link that requires
+          signing in.
         schema:
           type: string
       - name: currency
@@ -9364,7 +9663,7 @@ paths:
         in: query
         description: 'Public carrier names (1-10). Ignored when `hash` is given: a price group link carries
           its own carrier list, which is not capped. The whole request is rejected when one of the names
-          is not a public carrier.'
+          is not a public carrier. For a guest without `hash`, Raben and Raben East are silently dropped.'
         style: form
         explode: true
         schema:
@@ -9460,6 +9759,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/products/quotes:
     post:
       operationId: productQuotes
@@ -9661,6 +9961,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/report/order:
     get:
       operationId: reportGetOrderHistory
@@ -10246,6 +10547,69 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
+  /v1/dashboardBanner:
+    get:
+      operationId: platformGetDashboardBanner
+      tags:
+      - Platform
+      summary: Get the banners of the customer dashboard
+      description: 'The banners shown on the dashboard of a signed-in customer, sorted by `position`, then `id`. Texts come
+        in the request language: the `lang` cookie first, then `Accept-Language`. There is no language fallback: a banner
+        without content in the customer''s language is not returned. The only language mapping is between the codes the
+        API uses and the ones the panel stores: `zh` (browser) is served the banner stored as `cn`, `cs` as `cz`, `pt` as
+        `br`. `imageUrl` points to `GET /v1/brand/dashboardBanner/{name}`. A banner outside its `startsAt`/`endsAt` window
+        is not returned. Cacheable privately for 60 seconds
+        (`Cache-Control: private, max-age=60`): a client that keeps the response longer than that, or reuses it from its
+        own cache after `endsAt`, has to check `endsAt` itself to hide the banner on time.
+
+        '
+      parameters:
+      - name: Accept-Language
+        in: header
+        required: false
+        description: Language of the banner texts, used when the `lang` cookie is absent. Unlike the shared `AcceptLanguage`
+          parameter it also accepts the codes browsers send for languages the panel stores under another code (`zh` for
+          `cn`, `cs` for `cz`); a banner without content in the resulting language is not returned.
+        schema:
+          type: string
+          enum:
+          - pl
+          - en
+          - de
+          - es
+          - fr
+          - ru
+          - pt
+          - br
+          - cs
+          - cz
+          - zh
+          - cn
+          example: pl
+      responses:
+        '200':
+          description: The visible banners; an empty `items` when there are none.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: max-age=60, private
+            Vary:
+              description: The language comes from the `lang` cookie first, then `Accept-Language`; the answer is for the
+                signed-in customer of the `x-auth-token`.
+              schema:
+                type: string
+                example: Accept-Language, Cookie, x-auth-token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformDashboardBanner'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+      security:
+      - tokenAuth: []
+      - oauthBearer: []
   /v1/siteAnnouncement:
     get:
       operationId: platformGetSiteAnnouncement
@@ -10294,6 +10658,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/technicalBreak:
     get:
       operationId: platformGetTechnicalBreak
@@ -10323,6 +10688,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/tradePlatform/account:
     delete:
       operationId: tradePlatformDeleteAccount
@@ -10385,6 +10751,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/tradePlatform/allegro/account/startAddingProcess:
     post:
       operationId: tradePlatformAllegroStartAdding
@@ -10425,6 +10792,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/tradePlatform/allegro/account/startRefreshProcess:
     post:
       operationId: tradePlatformAllegroStartRefresh
@@ -10462,6 +10830,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/tradePlatform/allegro/accounts:
     get:
       operationId: tradePlatformAllegroListAccounts
@@ -10573,6 +10942,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/tradePlatform/eBay/account/startAddingProcess:
     post:
       operationId: tradePlatformEbayStartAdding
@@ -10612,6 +10982,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/tradePlatform/eBay/account/startRefreshProcess:
     post:
       operationId: tradePlatformEbayStartRefresh
@@ -10648,6 +11019,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/tradePlatform/eBay/accounts:
     get:
       operationId: tradePlatformEbayListAccounts
@@ -10841,6 +11213,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     put:
       operationId: userUpdateProfile
       tags:
@@ -11408,7 +11781,7 @@ paths:
         \ is supported.\n\nFile rules (v2):\n- The decoded content's detected MIME type must be one of `text/csv`, `text/plain`,\
         \ `application/csv`, `text/x-csv`,\n  `application/vnd.ms-excel`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`;\
         \ maximum 5 MB.\n- The first line is the header with the contact field names (`name`, `email`, `street`, `houseNumber`,\
-        \ `apartmentNumber`,\n  `postCode`, `city`, `countryId`, `contactPerson`, `phone`, `tin`, optional `shortName` of up to 30 characters); delimiter `;`, `,`, a tab\
+        \ `apartmentNumber`,\n  `postCode`, `city`, `countryId`, `contactPerson`, `phone`, `tin`, optional `shortName` of up to 30 characters, optional `eori` as in `POST /v1/user/addressBook/sender`); delimiter `;`, `,`, a tab\
         \ or `|`, recognised from the file (values may be quoted); the encoding is recognised from the content (UTF-8, Windows-1250,\
         \ ISO-8859-2, Windows-1252) and stored in UTF-8.\n- Every row is validated and saved like `POST /v1/user/addressBook/sender`. Rows are saved one by\
         \ one, so on the first invalid\n  row the call returns `400` and the rows before it stay saved.\n"
@@ -11991,6 +12364,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/user/couponStats:
     get:
       operationId: userGetCouponStats
@@ -12276,6 +12650,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/user/default-agreements:
     put:
       operationId: userUpdateDefaultAgreements
@@ -13601,6 +13976,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/user/order/photo/list:
     get:
       operationId: orderPhotoGetListR03
@@ -14447,6 +14823,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/user/payment/default:
     get:
       operationId: paymentGetDefault
@@ -14728,6 +15105,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     put:
       operationId: userUpdateSearchPreference
       tags:
@@ -14862,6 +15240,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/user/return/carrier:
     get:
       operationId: userGetReturnCarriersR03
@@ -15276,6 +15655,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/zoho/cases:
     get:
       operationId: zohoListCasesR01
@@ -15413,6 +15793,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
     post:
       operationId: zohoUploadCaseAttachmentR01
       tags:
@@ -15492,6 +15873,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/zoho/cases/getAttachment:
     get:
       operationId: zohoGetCaseAttachmentR01
@@ -15561,6 +15943,7 @@ paths:
       security:
       - {}
       - tokenAuth: []
+      - oauthBearer: []
   /v1/zoho/tickets/{ticketId}/replies:
     post:
       operationId: zohoReplyToTicketR01
@@ -15638,13 +16021,20 @@ paths:
                 error: Temporarily unavailable.
       security:
       - tokenAuth: []
+      - oauthBearer: []
 components:
   securitySchemes:
     tokenAuth:
       type: apiKey
       in: header
       name: X-Auth-Token
-      description: Token returned by `POST /v1/auth/login`.
+      description: Token returned by `POST /v1/auth/login`. Being retired in favour of OAuth.
+    oauthBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token issued by Keycloak, also accepted in `X-Auth-Token`. For an OAuth application it has the
+        permissions of the account that granted it, as the password sign-in does (no scopes).
   parameters:
     CorrectionToken:
       name: x-correction-token
@@ -19108,11 +19498,12 @@ components:
             type: integer
         orderHash:
           type: string
-          description: Hash of the order being prepared; caches the calculation.
+          description: Hash of the order being prepared; the calculation is stored with that order and reused until `force=true`.
         force:
           type: boolean
           default: false
-          description: Recalculate and replace the cached calculation.
+          description: Discard the calculation stored under `orderHash` and store the one for the current body. Does not bypass
+            the daily cache of identical requests, so an unchanged body gets the same result without a new calculation.
     CustomsLandedCostLine:
       type: object
       properties:
@@ -19658,9 +20049,14 @@ components:
         type:
           type: string
           pattern: ^[\p{L}\p{N}][\p{L}\p{N} '_\-]*$
-          description: Document type from the manifest `typeList` (carrier type names may contain spaces and an apostrophe,
-            e.g. `Shipper's Letter of Instruction`); letters, digits, space, `'`, `_`, `-`, starting with a letter or digit.
-          example: COMMERCIAL_INVOICE
+          description: Document type from the manifest `typeList` of this order, exactly as returned (carrier type names may
+            contain spaces and an apostrophe, e.g. `Shipper's Letter of Instruction`); any other value is `400`, and so
+            are `null` and an empty string. When the list is empty, any non-empty value with the allowed characters is
+            accepted. Only for such an order the server also tolerates `null` and an empty string, as it always did; this
+            schema stays strict, so always send a non-empty string. Type names are carrier-specific (UPS and FedEx
+            use different names), so never copy a value from another carrier; take it from `typeList` of
+            `GET /v1/order/tradeDocument/manifest`.
+          example: Commercial Invoice
         referenceNumber:
           type: string
           maxLength: 15
@@ -21257,9 +21653,58 @@ components:
             $ref: '#/components/schemas/ProductPricingOffer'
     ProductPricingProductRow:
       type: object
+      description: |-
+        One row per transport, package type, service code, collection type and delivery type, with the cheapest product
+        of the carrier for each weight. A product collected both by a courier and at a point is priced in two rows at the
+        same price (only the requested one when `collectionTypes` names `PICKUP` or `POINT`).
       properties:
         name:
           type: string
+          description: Transport, package type and service code joined with ` / `, in the request language.
+          example: Road / Parcel / 12345
+        transport:
+          type: object
+          description: The same shape as `transport` in the product search.
+          properties:
+            code:
+              type: string
+              description: English transport name without whitespace, as in the product search; an empty string
+                when the transport has no English name.
+              example: Road
+            name:
+              type: string
+              description: Transport name in the request language.
+              example: Road
+        packageType:
+          type: string
+          description: Package type, the value the `packageTypes` filter takes.
+          enum:
+          - DOX
+          - PARCEL
+          - LONG_PARCEL
+          - PALLET
+          - CONTAINER
+          - TRUCK
+        packageName:
+          type: string
+          description: Package type in the request language.
+          example: Parcel
+        collectionType:
+          type: string
+          nullable: true
+          description: How the carrier collects the parcel (courier pickup or drop-off at a point), the same values as
+            `collectionType` of `POST /v1/order`; null for a product without any collection flag. A Crossborder product
+            reports `PICKUP` or `POINT` from its flags too (unlike the product search, which reports `CROSSBORDER`).
+          enum:
+          - PICKUP
+          - POINT
+          - null
+        deliveryType:
+          type: string
+          description: Delivery to the receiver's address (`PICKUP`) or to a point (`POINT`).
+          enum:
+          - PICKUP
+          - POINT
         serviceCode:
           type: string
           nullable: true
@@ -21270,8 +21715,9 @@ components:
           description: |-
             Customer-facing name of the service code from the carrier's service code dictionary, in the request
             language (`lang` cookie, then `Accept-Language`; `cs` reads `cz`, `zh` reads `cn`), English when that
-            one is empty. The first non-empty description among the products eligible for the row, cheapest or
-            not. Null when none of them has a name or is linked to a dictionary entry.
+            one is empty. The first non-empty description among the products eligible for the service code,
+            cheapest or not; every collection and delivery row of that service code shows the same description.
+            Null when none of them has a name or is linked to a dictionary entry.
         values:
           type: array
           items:
@@ -21546,6 +21992,67 @@ components:
                 type: string
               value:
                 type: string
+                nullable: true
+    PlatformDashboardBanner:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - id
+            - position
+            - type
+            - imageUrl
+            - alt
+            - headline
+            - subline
+            - cta
+            - url
+            - displaySeconds
+            - startsAt
+            - endsAt
+            properties:
+              id:
+                type: integer
+              position:
+                type: integer
+              type:
+                type: string
+                enum:
+                - text
+                - image
+              imageUrl:
+                type: string
+                description: HTTPS URL of the banner image in the request language.
+              alt:
+                type: string
+              headline:
+                type: string
+                nullable: true
+                description: Set for `text` banners, null for `image` ones.
+              subline:
+                type: string
+                nullable: true
+              cta:
+                type: string
+                nullable: true
+                description: Label of the call to action; set for `text` banners.
+              url:
+                type: string
+              displaySeconds:
+                type: integer
+                description: How long the banner stays before the next one.
+              startsAt:
+                type: string
+                format: date-time
+                nullable: true
+              endsAt:
+                type: string
+                format: date-time
                 nullable: true
     PlatformSiteAnnouncement:
       type: object
@@ -21937,6 +22444,12 @@ components:
         shortName:
           type: string
           description: Short form of the name for the carrier; an empty string when none is set.
+        eori:
+          type: string
+          maxLength: 17
+          pattern: ^(?:[A-Z]{2}[A-Z0-9]{1,15})?$
+          example: PL1234567890123
+          description: EORI number of the contact; an empty string when none is set.
     UserCaptcha:
       type: object
       required:
@@ -24725,9 +25238,12 @@ components:
           description: Message/resolution for the client.
         conversation:
           type: array
-          description: '`Wiadomo_do_klienta` split into messages, oldest first. Text without dated headers (older cases, CRM replies) is a single employee message dated at the last modification; text above the newest header comes last, without a date; empty when there is no text.'
+          description: '`Wiadomo_do_klienta` split into messages, oldest first. Text without dated headers (older cases, CRM replies) is a single employee message dated at the last modification; text above the newest header comes last, without a date; empty when there is no text. The key is left out of every row while the switch `ZOHO_CASE_CONVERSATION_ENABLED` of the standalone panel service is off (temporary, SUP-2633); a client then falls back to `Wiadomo_do_klienta`, so treat a missing `conversation` as "not available", not as "no messages".'
           items:
             $ref: '#/components/schemas/ZohoCaseConversationEntryV2'
+        conversationReplyEnabled:
+          type: boolean
+          description: 'Sent only as `false`, and only together with `conversation`, while replying to a submission is switched off (`ZOHO_TICKET_REPLY_ENABLED` of the standalone panel service, the switch of `POST /v2/zoho/tickets/{ticketId}/replies`, which then answers 503; temporary, SUP-2633). A client shows the conversation without the reply form. The key is absent while replying is allowed, so treat a missing value as "allowed", never as "forbidden".'
         Created_Time:
           type: string
           format: date-time
@@ -25900,6 +26416,14 @@ components:
           maxLength: 30
           description: Short form of the name for the carrier, optional. Surrounding spaces are cut; an empty
             string or `null` means none.
+        eori:
+          type: string
+          nullable: true
+          pattern: ^\s*(?:[A-Za-z]{2}[A-Za-z0-9]{1,15})?\s*$
+          example: PL1234567890123
+          description: EORI number of the contact, optional. Surrounding spaces are cut and letters are stored uppercase
+            (`" de123456789abc "` is stored as `DE123456789ABC`; the stored value is at most 17 characters); an empty
+            string, whitespace only or `null` means none. Other values return `400` with `fields["contact[eori]"]`.
         default:
           type: boolean
           default: false
@@ -25974,6 +26498,14 @@ components:
           maxLength: 30
           description: Short form of the name for the carrier, optional. On `PUT` a value that is not sent keeps the stored
             one, an empty string or `null` clears it. Surrounding spaces are cut.
+        eori:
+          type: string
+          nullable: true
+          pattern: ^\s*(?:[A-Za-z]{2}[A-Za-z0-9]{1,15})?\s*$
+          example: PL1234567890123
+          description: EORI number of the contact, optional. On `PUT` a value that is not sent keeps the stored one; `null`,
+            an empty string or whitespace only clears it. Surrounding spaces are cut and letters are stored uppercase
+            (the stored value is at most 17 characters). Other values return `400` with `fields["contact[eori]"]`.
         default:
           type: boolean
           nullable: true
@@ -26046,6 +26578,14 @@ components:
           type: string
           nullable: true
           description: Short form of the name for the carrier; `null` when none is set.
+        eori:
+          type: string
+          nullable: true
+          maxLength: 17
+          pattern: ^[A-Z]{2}[A-Z0-9]{1,15}$
+          example: PL1234567890123
+          description: EORI number of the contact (two-letter country prefix and up to 15 letters or digits); `null` when
+            none is set.
         default:
           type: boolean
           example: false
