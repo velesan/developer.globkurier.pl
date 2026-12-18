@@ -11154,7 +11154,7 @@ paths:
         \ a Google reCAPTCHA response or a one-shot origin captcha obtained from\n  `GET /v1/user/captcha`. The captcha is\
         \ spent only when the rest of the payload is valid.\n\nAnonymous callers register themselves. An authenticated caller\
         \ may register accounts only when its account has\nmass registration enabled (otherwise `401`); such accounts get\
-        \ the creator's default guardian and price group,\nmay pass `grantCouponIds`, skip the human check and are limited\
+        \ the creator's default guardian and price group,\nskip the human check and are limited\
         \ per hour (`400` with a plain-text message).\n\n`agreements` is a map of agreement code → boolean; the set of codes\
         \ (and which are required / must be `true`)\ncomes from the active registration agreements (see the agreements endpoint).\
         \ Unknown codes are rejected.\nActive dashboard agreements accepted by default are added automatically when omitted.\n\
@@ -12723,33 +12723,6 @@ paths:
                 example:
                   fields:
                     isFirstStepsWidgetVisible: This value should be of type bool.
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-  /v1/user/grantCoupon:
-    post:
-      operationId: userGrantCoupon
-      tags:
-      - User
-      summary: Grant a coupon to an account created by the caller
-      description: 'Business-partner feature: grants one of the caller''s coupons to an account the caller has registered
-        (identified by e-mail) and notifies that account by e-mail. Available only to accounts with mass registration enabled
-        - others receive 401. Fails if the target account is not one created by the caller or already holds the coupon.'
-      parameters:
-      - $ref: '#/components/parameters/AcceptLanguage'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UserGrantCouponRequest'
-            example:
-              couponId: 123
-              userEmail: jan.kowalski@example.com
-      responses:
-        '201':
-          description: Coupon granted. Empty body.
-        '400':
-          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
   /v1/user/invoices:
@@ -22219,12 +22192,6 @@ components:
           description: Account currency set at registration (case-sensitive ISO 4217 code). Omitted or `null` gives `PLN`.
             Independent of the `X-Currency` header, which does not change the account currency.
           example: EUR
-        grantCouponIds:
-          type: array
-          uniqueItems: true
-          description: Mass-registration callers only — coupons to grant to the new account.
-          items:
-            type: integer
         SD:
           type: boolean
           description: Legacy flag, accepted and ignored.
@@ -22651,19 +22618,6 @@ components:
               description: Active order agreement code => default value.
               additionalProperties:
                 type: boolean
-    UserGrantCouponRequest:
-      type: object
-      required:
-      - couponId
-      - userEmail
-      properties:
-        couponId:
-          type: integer
-          description: Coupon the caller may grant.
-        userEmail:
-          type: string
-          format: email
-          description: E-mail of an account registered by the caller.
     UserNotificationEmails:
       type: object
       additionalProperties: false
