@@ -10730,7 +10730,9 @@ paths:
 
         then redirects to `successReturnLink`, or to `failedReturnLink` with a `response` query parameter holding
 
-        Base64-encoded JSON errors.
+        Base64-encoded JSON errors. The cookie `token` is the 15-minute token the start issued, so the account is found
+
+        also when the Keycloak access token it was started with has expired.
 
         '
       parameters:
@@ -10921,7 +10923,9 @@ paths:
 
         then redirects to `successReturnLink`, or to `failedReturnLink` with a `response` query parameter holding
 
-        Base64-encoded JSON errors.
+        Base64-encoded JSON errors. The cookie `token` is the 15-minute token the start issued, so the account is found
+
+        also when the Keycloak access token it was started with has expired.
 
         '
       parameters:
@@ -11226,7 +11230,8 @@ paths:
         \ requires `verificationCode` (SMS code sent to the new number). Sending a code with the\n  unchanged number verifies\
         \ the current phone. A phone change without a code clears the verified flag.\n- `currency` defaults to `PLN` when\
         \ omitted — the account's invoice currency is overwritten on every call.\n- `cashOnDelivery` is validated but no longer\
-        \ stored here; manage COD bank accounts with `/v1/user/cod`.\n- Unknown top-level fields are ignored.\n"
+        \ stored here; manage COD bank accounts with `/v1/user/cod`.\n- `address.email` is validated but not stored: the\
+        \ account's e-mail is its sign-in e-mail and this endpoint does not change it.\n- Unknown top-level fields are ignored.\n"
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
       requestBody:
@@ -11372,6 +11377,9 @@ paths:
 
         - A changed `address.phone` requires `verificationCode` (6-digit SMS code sent to the new number); on success the
         phone is marked verified.
+
+        - `address.email` is validated but not stored: the account''s e-mail is its sign-in e-mail and this endpoint does
+        not change it.
 
         - Side effect: the invoice currency is reset to `PLN`, because this endpoint does not accept `currency`.
 
@@ -17933,7 +17941,15 @@ components:
       properties:
         token:
           type: string
-          description: Valid GlobKurier API token of the account owner (from the login endpoint).
+          description: 'Valid GlobKurier token of the account owner: a Keycloak access token (the `auth-token` cookie of a
+
+            signed-in browser) or a legacy API token. The response sets the process cookie `token` to a 15-minute token of
+
+            the same account, because a Keycloak access token expires sooner than the authorization at the marketplace
+
+            takes. A missing, expired or unknown token is refused with `fields.token` on `failedReturnLink`.
+
+            '
         label:
           type: string
           minLength: 3
@@ -17956,7 +17972,8 @@ components:
       properties:
         token:
           type: string
-          description: Valid GlobKurier API token of the account owner.
+          description: Valid GlobKurier token of the account owner, as for `TradePlatformStartAddingRequest.token` (a
+            Keycloak access token or a legacy API token).
         label:
           type: string
           minLength: 3
