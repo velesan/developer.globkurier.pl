@@ -33,7 +33,7 @@ From the response, we retrieve the ID of the product we want to order. The respo
 
 - product name for the customer: `name`
 - integration name and service code (optional data): `carrierName`, `serviceCode`
-- net shipping amount: `netPrice`
+- net shipping amount with fuel surcharge: `netPrice` (without fuel surcharge: `netPriceWithoutFuelSurcharge`)
 - gross amount with fuel surcharge: `grossPrice`
 - currency: `currency`
 - is the product for companies only: `forCompany`

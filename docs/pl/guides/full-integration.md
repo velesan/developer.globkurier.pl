@@ -33,7 +33,7 @@ Z odpowiedzi pobieramy ID produktu, który chcemy zamówić. Odpowiedź zawiera 
 
 - nazwa produktu dla klienta: `name`
 - nazwa integracji i kod serwisowy (opcjonalne dane): `carrierName`, `serviceCode`
-- kwota netto transportu: `netPrice`
+- kwota netto transportu z opłatą paliwową: `netPrice` (bez opłaty paliwowej: `netPriceWithoutFuelSurcharge`)
 - kwota brutto z opłatą paliwową: `grossPrice`
 - waluta: `currency`
 - czy produkt tylko da firm: `forCompany`
