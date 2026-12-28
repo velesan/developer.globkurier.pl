@@ -9674,7 +9674,7 @@ paths:
             type: string
       - name: weights[]
         in: query
-        description: Weight steps [kg] (1-25, > 0, max 2 decimals).
+        description: Weight steps [kg] (1-25, > 0, max 2 decimals). A request with `hash` takes the list saved in the price group link, which may hold up to 35.
         style: form
         explode: true
         schema:
@@ -20904,12 +20904,25 @@ components:
               type: string
         netPrice:
           type: number
+          description: Net price including the fuel surcharge, the same for every account.
+        netPriceWithoutFuelSurcharge:
+          type: number
+          nullable: true
+          description: |-
+            `netPrice` without the fuel surcharge; 0 where `netPrice` is 0. Always filled by the product search;
+            null only where `GET /v1/order/price` echoes a `product` sent without it.
         grossPrice:
           type: number
         netPriceStandard:
           type: number
           nullable: true
-          description: Net price before discounts.
+          description: |-
+            Net price of the standard (guest) offer, including the fuel surcharge. Filled for accounts with
+            a sales margin, null otherwise.
+        netPriceStandardWithoutFuelSurcharge:
+          type: number
+          nullable: true
+          description: '`netPriceStandard` without the fuel surcharge; null when `netPriceStandard` is null.'
         grossPriceStandard:
           type: number
           nullable: true

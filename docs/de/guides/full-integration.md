@@ -33,7 +33,7 @@ Aus der Antwort entnehmen wir die ID des Produkts, das wir bestellen möchten. D
 
 - Produktname für den Kunden: `name`
 - Integrationsname und Servicecode (optionale Angaben): `carrierName`, `serviceCode`
-- Netto-Versandbetrag: `netPrice`
+- Netto-Versandbetrag mit Treibstoffzuschlag: `netPrice` (ohne Treibstoffzuschlag: `netPriceWithoutFuelSurcharge`)
 - Bruttobetrag mit Treibstoffzuschlag: `grossPrice`
 - Währung: `currency`
 - ob das Produkt nur für Unternehmen gilt: `forCompany`
