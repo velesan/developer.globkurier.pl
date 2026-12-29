@@ -4444,7 +4444,12 @@ paths:
         upper case) knows ("The selected point … does not exist. Choose a point from the list of points", with a point
         near the given post code when there is one). When the carrier cannot be asked in time, or the id is longer than
         64 characters or has characters other than letters, digits, space and `_ - . /`, the point is accepted. The
-        sender point is not checked.
+        sender point is not checked, except for a `CROSSBORDER` collection: there `[senderAddress][pointId]` (same
+        condition) must be a terminal of the carrier of the product in the country of the sender that serves the
+        service of the product ("The selected terminal … does not exist for this service. Choose a terminal from the
+        list of points"); a carrier with no terminals of its own is not checked. During the transition `WROCLAW`
+        (Spring) and `ZGORZELEC` (Eurohermes), in any letter case, are read as the terminals `GKHUB3` and `GKHUB2` and
+        stored so.
 
 
         The order is queued for creation at the carrier asynchronously; the response contains the order number, hash and its
@@ -8037,7 +8042,8 @@ paths:
         response of a valid payload carries the name each side gets at the carrier of the product (`labelName`) and whether
         it differs from the full name (`labelNameShortened`); the full name stays on invoices and customs documents.
 
-        Whether a sent `pointId` exists at the carrier is not checked here; `POST /v1/order` checks it.
+        Whether a sent `pointId` exists at the carrier, or is a terminal for a `CROSSBORDER` sender, is not checked here;
+        `POST /v1/order` checks it.
 
         '
       parameters:
@@ -13741,7 +13747,14 @@ paths:
         is sent in the background, the answer being `202` with a `batchId`, and `GET /v1/user/order/drafts/order/batch/{batchId}` tells when it is done and with what result
         (SUP-2539). A batch with `customsDeclarationTemplateId`, or with a draft carrying its own customs declaration, is
         always sent within the request (the declaration is written with the caller's token, which is not queued), and so
-        is a batch that cannot be queued; all of them answer as without `async`.
+        is a batch that cannot be queued; all of them answer as without `async`. Each draft is processed on its own -
+        a draft whose order could not be placed (an error while placing it) is reported in its own entry and does not
+        stop the others, also in a batch sent with `async=1`. The optional `idempotencyKey` (UUID) makes retries safe.
+        The same key with the same body and the same `async` returns the stored answer - for a batch actually queued
+        the `202` with the same `batchId`, for a batch sent within the request despite `async=1` (customs declaration,
+        or a queue that could not be reached) its synchronous answer; with a different body or while the first call is running it returns `409`.
+        A batch sent within the request in which every draft was rejected (`400`, nothing placed) does not keep the key - after the cause is fixed the same key and body are sent again, not replayed. Without a key
+        nothing changes. The order of `orderDraftsIds` is part of the body (GLOBKURIER-10615).
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
       - name: async
@@ -13766,6 +13779,7 @@ paths:
               - 123
               paymentId: 4
               productTemplateId: 1
+              idempotencyKey: 7c9e6679-7425-40de-944b-e07fc1f90ae7
       responses:
         '200':
           description: All drafts sent. Body keyed by draft id, each value is the `POST /v1/order` response.
@@ -13795,6 +13809,13 @@ paths:
                 - $ref: '#/components/schemas/OrderDraftBatchResult'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '409':
+          description: The idempotency key was used with a different body (or another `async`, or on the marketplace
+            rail) or its first call is still running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /v1/user/order/drafts/order/batch/{batchId}:
     get:
       operationId: orderDraftBatchGetStatus
@@ -13803,8 +13824,9 @@ paths:
       summary: Status of a batch of order drafts sent in the background
       description: 'Where a batch sent with `POST /v1/user/order/drafts/order?async=1` stands: `pending`, `done` or
         `failed`. When `done`, `statusCode` and `result` are what the synchronous call would have answered (200 all sent,
-        207 some failed, 400 none sent). Kept for 30 days. `404` for a batch of another account or an unknown one
-        (SUP-2539).'
+        207 some failed, 400 none sent). A draft whose order could not be placed is reported in `result` with the others;
+        `failed` means the batch as a whole could not be run. Kept for 30 days. `404` for a batch of another account or
+        an unknown one (SUP-2539).'
       parameters:
       - $ref: '#/components/parameters/AcceptLanguage'
       - name: batchId
@@ -14989,6 +15011,7 @@ paths:
         description: Payment status. `REFUND` lists only the refund entries (negative balancing rows of a refund).
           Applies to the deferred-payment orders too (since SUP-2579; before, they were listed whatever the status) -
           `WAITING` lists those not canceled, `CANCELED` the canceled ones, `COMPLETED` and `REFUND` none of them.
+          Cannot be combined with `filters[statuses]`.
         schema:
           type: string
           enum:
@@ -15001,7 +15024,8 @@ paths:
         required: false
         description: Financial operation type identifier (1-38). Deferred-payment orders (orders paid by deferred bank
           transfer) are listed only for type 6 (or without this filter), and since SUP-2579 type 6 does return them; any
-          other type lists the account's financial operations of that type alone.
+          other type lists the account's financial operations of that type alone. Cannot be combined with
+          `filters[types]` or `filters[group]`.
         schema:
           type: integer
           minimum: 1
@@ -15010,7 +15034,7 @@ paths:
       - name: filters[group]
         in: query
         required: false
-        description: Group of financial operation types.
+        description: Group of financial operation types. Cannot be combined with `filters[type]` or `filters[types]`.
         schema:
           type: string
           enum:
@@ -15024,34 +15048,144 @@ paths:
         description: When present, only operations affecting the prepaid balance are returned.
         schema:
           type: boolean
+      - name: filters[types][]
+        in: query
+        required: false
+        description: Several financial operation type identifiers, OR-ed. Cannot be combined with `filters[type]` or
+          `filters[group]`. Deferred-payment orders are listed only when the list contains type 6.
+        style: form
+        explode: true
+        schema:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+            minimum: 1
+            maximum: 38
+      - name: filters[statuses][]
+        in: query
+        required: false
+        description: Several payment statuses (keys), OR-ed. Cannot be combined with `filters[status]`. Deferred-payment
+          orders are listed for `WAITING` (not canceled) and `CANCELED` (canceled); `COMPLETED` and `REFUND` add none.
+        style: form
+        explode: true
+        schema:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum:
+            - WAITING
+            - CANCELED
+            - COMPLETED
+            - REFUND
       - name: filters[dateFrom]
         in: query
         required: false
-        description: Creation date from (`YYYY-MM-DD HH:MM:SS`).
+        description: Creation date from. `YYYY-MM-DD` starts at 00:00:00 of that day; the legacy `YYYY-MM-DD HH:MM:SS`
+          is taken as given. Allowed from `2010-01-01` (`2010-01-01 00:00:00`) to `9999-12-31` (`9999-12-31 23:59:59`),
+          otherwise 400.
         schema:
           type: string
-          example: '2025-05-01 00:00:00'
+          example: '2025-05-01'
       - name: filters[dateTo]
         in: query
         required: false
-        description: Creation date to (`YYYY-MM-DD HH:MM:SS`).
+        description: Creation date to. `YYYY-MM-DD` includes the whole day (up to, not including, the next midnight);
+          the legacy `YYYY-MM-DD HH:MM:SS` is an inclusive bound. Cannot be earlier than `filters[dateFrom]`. Allowed from
+          `2010-01-01` (`2010-01-01 00:00:00`); up to `9999-12-30` as a day and `9999-12-31 23:59:59` as a datetime,
+          otherwise 400.
         schema:
           type: string
-          example: '2025-05-31 23:59:59'
+          example: '2025-05-31'
+      - name: filters[dateOfPaymentFrom]
+        in: query
+        required: false
+        description: Date of payment from (`YYYY-MM-DD`, start of that day). Deferred-payment orders are left out.
+          Allowed from `2010-01-01` to `9999-12-31`, otherwise 400.
+        schema:
+          type: string
+          format: date
+      - name: filters[dateOfPaymentTo]
+        in: query
+        required: false
+        description: Date of payment to (`YYYY-MM-DD`, the whole day included). Allowed from `2010-01-01` to
+          `9999-12-30`, otherwise 400.
+        schema:
+          type: string
+          format: date
+      - name: filters[dateOfRefundFrom]
+        in: query
+        required: false
+        description: Date of refund from (`YYYY-MM-DD`, start of that day). Deferred-payment orders are left out.
+          Allowed from `2010-01-01` to `9999-12-31`, otherwise 400.
+        schema:
+          type: string
+          format: date
+      - name: filters[dateOfRefundTo]
+        in: query
+        required: false
+        description: Date of refund to (`YYYY-MM-DD`, the whole day included). Allowed from `2010-01-01` to
+          `9999-12-30`, otherwise 400.
+        schema:
+          type: string
+          format: date
+      - name: filters[dateOfCancellationFrom]
+        in: query
+        required: false
+        description: Date of cancellation from (`YYYY-MM-DD`, start of that day). Deferred-payment orders (synthetic
+          type 6 rows) have no payment cancellation date, so this filter never returns them. Allowed from `2010-01-01`
+          to `9999-12-31`, otherwise 400.
+        schema:
+          type: string
+          format: date
+      - name: filters[dateOfCancellationTo]
+        in: query
+        required: false
+        description: Date of cancellation to (`YYYY-MM-DD`, the whole day included). Deferred-payment orders (synthetic
+          type 6 rows) have no payment cancellation date, so this filter never returns them. Allowed from `2010-01-01`
+          to `9999-12-30`, otherwise 400.
+        schema:
+          type: string
+          format: date
       - name: filters[amountFrom]
         in: query
         required: false
-        description: Minimum amount (up to 2 decimals).
+        description: Minimum absolute amount, inclusive, greater than 0 (up to 2 decimals).
         schema:
           type: number
+          minimum: 0
+          exclusiveMinimum: true
           example: 10
       - name: filters[amountTo]
         in: query
         required: false
-        description: Maximum amount (up to 2 decimals).
+        description: Maximum absolute amount, inclusive, greater than 0 (up to 2 decimals); not less than
+          `filters[amountFrom]`.
         schema:
           type: number
+          minimum: 0
+          exclusiveMinimum: true
           example: 50
+      - name: filters[currency]
+        in: query
+        required: false
+        description: Currency of the operation.
+        schema:
+          type: string
+          example: PLN
+      - name: filters[onlinePaymentMethodIds][]
+        in: query
+        required: false
+        description: Identifiers of online payment methods, OR-ed. Deferred-payment orders are left out.
+        style: form
+        explode: true
+        schema:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+            minimum: 1
       responses:
         '200':
           description: Page of user payments.
@@ -18166,7 +18300,9 @@ components:
           type: string
           maxLength: 16
           nullable: true
-          description: Drop-off / delivery point ID from `/v1/points`.
+          description: Drop-off / delivery point ID from `/v1/points`. For a `CROSSBORDER` sender, `POST /v1/order` (and
+            its best-price variant) requires a terminal of the carrier of the product in the sender's country that serves
+            the service of the product; `400` otherwise, unless the carrier has no terminals of its own.
         phone:
           type: string
           description: Phone number valid for the address country.
@@ -23460,6 +23596,14 @@ components:
           type: string
           pattern: ^[0-9a-fA-F]{24}$
           description: Saved customs declaration template to apply.
+        idempotencyKey:
+          type: string
+          format: uuid
+          description: Optional. Makes a retry safe - the same key with the same body (and the same `async`) returns
+            the stored answer (the `202` with the same `batchId` only for a batch that was actually queued), with a
+            different body it is a `409`. A batch sent within the request in which every draft was rejected keeps no
+            key, so it can be retried with the same key once the cause is fixed. Keys are not shared with
+            `POST /v1/user/order/drafts/marketplace`.
     OrderDraftMarketplaceSendRequest:
       type: object
       required:
