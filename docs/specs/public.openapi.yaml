@@ -7415,14 +7415,28 @@ paths:
               schema:
                 $ref: '#/components/schemas/OrderReturnLabel'
         '400':
-          description: Quick returns not enabled / wrong number, payment method not allowed, or the return period expired
-            (`fields.shipmentNumber`).
+          description: Quick returns not enabled / wrong number, payment method not allowed, the return period expired, or
+            the carrier refused the return with 400 (`fields.shipmentNumber`; a fixed message for the carrier refusal,
+            details stay in the order events).
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '404':
-          description: The shop has no return carrier configured for this carrier.
+          description: The shop has no return carrier configured for this carrier (empty body), or the carrier refused
+            the return with 404 (`fields.shipmentNumber`, a fixed message).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The carrier could not create the return shipment (carrier outage, or an authentication problem on
+            our side). A fixed message in `fields.shipmentNumber`; details stay in the order events. A carrier refusal
+            other than 401/403 is passed on with its own 4xx status and the same fixed message.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
       security:
       - {}
       - tokenAuth: []
@@ -10565,7 +10579,9 @@ paths:
         without content in the customer''s language is not returned. The only language mapping is between the codes the
         API uses and the ones the panel stores: `zh` (browser) is served the banner stored as `cn`, `cs` as `cz`, `pt` as
         `br`. `imageUrl` points to `GET /v1/brand/dashboardBanner/{name}`. A banner outside its `startsAt`/`endsAt` window
-        is not returned. Cacheable privately for 60 seconds
+        is not returned. A banner can be limited to company or to individual accounts: only the banners for everyone and
+        for the account type of the main account are returned (a sub-account gets what its main account gets, an account
+        without a type gets what an individual gets). Cacheable privately for 60 seconds
         (`Cache-Control: private, max-age=60`): a client that keeps the response longer than that, or reuses it from its
         own cache after `endsAt`, has to check `endsAt` itself to hide the banner on time.
 
@@ -10603,10 +10619,10 @@ paths:
                 example: max-age=60, private
             Vary:
               description: The language comes from the `lang` cookie first, then `Accept-Language`; the answer is for the
-                signed-in customer of the `x-auth-token`.
+                signed-in customer of the `x-auth-token` or `Authorization` (Bearer) header.
               schema:
                 type: string
-                example: Accept-Language, Cookie, x-auth-token
+                example: Accept-Language, Cookie, x-auth-token, Authorization
           content:
             application/json:
               schema:
